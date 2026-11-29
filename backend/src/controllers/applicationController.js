@@ -573,7 +573,7 @@ export const evaluateApplicationChoice = asyncHandler(async (req, res) => {
           const d = offerDetailsRes.rows[0]
           const fullName = `${d.first_name} ${d.last_name}`
           const isInternational = d.country_of_residence && d.country_of_residence.toLowerCase() !== 'uganda'
-          const tuitionFee = isInternational ? (d.international_tuition_fee || d.tuition_fee) : (d.national_tuition_fee || d.tuition_fee)
+          const tuitionFee = isInternational ? (d.international_tuition_fee ?? d.tuition_fee) : (d.national_tuition_fee ?? d.tuition_fee)
           const currency = isInternational ? 'USD' : 'UGX'
 
           const letterBuffer = await generateAdmissionLetterPdf({
@@ -800,9 +800,9 @@ export const finalizeAdmission = async (applicationId, client = null) => {
 
       if (invoiceCheck.rows.length === 0) {
         const isInternational = app.country_of_residence && app.country_of_residence.toLowerCase() !== 'uganda'
-        const tuitionFee = isInternational 
-          ? (choice.international_tuition_fee || choice.tuition_fee) 
-          : (choice.national_tuition_fee || choice.tuition_fee)
+        const tuitionFee = isInternational
+          ? (choice.international_tuition_fee ?? choice.tuition_fee)
+          : (choice.national_tuition_fee ?? choice.tuition_fee)
         const currency = isInternational ? 'USD' : 'UGX'
 
         if (tuitionFee && Number(tuitionFee) > 0) {
@@ -814,12 +814,26 @@ export const finalizeAdmission = async (applicationId, client = null) => {
 
         const funcFeesRes = await dbClient.query(`SELECT * FROM functional_fees WHERE active = true`)
         for (const f of funcFeesRes.rows) {
-          const funcAmount = isInternational ? (f.international_amount || f.amount) : (f.national_amount || f.amount)
+          const funcAmount = isInternational ? (f.international_amount ?? f.amount) : (f.national_amount ?? f.amount)
           if (funcAmount && Number(funcAmount) > 0) {
             await dbClient.query(`
               INSERT INTO invoices (student_id, academic_term_id, amount, currency, fee_type, description, due_date)
               VALUES ($1, $2, $3, $4, 'functional', $5, $6)
             `, [studentRecord.id, currentTerm.id, funcAmount, currency, f.fee_name || f.name, currentTerm.end_date])
+          }
+        }
+
+        const programmeFeesRes = await dbClient.query(
+          'SELECT * FROM programme_fees WHERE programme_id = $1 AND active = true',
+          [choice.programme_id]
+        )
+        for (const fee of programmeFeesRes.rows) {
+          const feeAmount = isInternational ? fee.international_amount : fee.national_amount
+          if (feeAmount && Number(feeAmount) > 0) {
+            await dbClient.query(`
+              INSERT INTO invoices (student_id, academic_term_id, amount, currency, fee_type, description, due_date)
+              VALUES ($1, $2, $3, $4, 'programme', $5, $6)
+            `, [studentRecord.id, currentTerm.id, feeAmount, currency, fee.fee_name, currentTerm.end_date])
           }
         }
       }
@@ -905,8 +919,8 @@ export const getAdmissionLetter = asyncHandler(async (req, res) => {
 
   const isInternational = app.country_of_residence && app.country_of_residence.toLowerCase() !== 'uganda'
   const tuitionFee = isInternational
-    ? (offeredChoice.international_tuition_fee || offeredChoice.tuition_fee)
-    : (offeredChoice.national_tuition_fee || offeredChoice.tuition_fee)
+    ? (offeredChoice.international_tuition_fee ?? offeredChoice.tuition_fee)
+    : (offeredChoice.national_tuition_fee ?? offeredChoice.tuition_fee)
   const currency = isInternational ? 'USD' : 'UGX'
 
   const pdfBuffer = await generateAdmissionLetterPdf({

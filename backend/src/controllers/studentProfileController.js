@@ -72,34 +72,40 @@ export const getMyProfile = asyncHandler(async (req, res) => {
 
   const currentEnrollment = currentEnrollmentRes.rows[0]
 
-  // 3. Financials (Outstanding Balance)
-  const invoicesRes = await pool.query(`
-    SELECT COALESCE(SUM(amount), 0) AS total_invoiced, currency
-    FROM invoices 
-    WHERE student_id = $1 AND status != 'paid' AND status != 'void'
+  const financialsRes = await pool.query(`
+    WITH applied AS (
+      SELECT ip.invoice_id, p.currency, SUM(ip.amount_applied) AS amount_paid
+      FROM invoice_payments ip
+      JOIN payments p ON p.id = ip.payment_id
+      GROUP BY ip.invoice_id, p.currency
+    ),
+    ledger AS (
+      SELECT i.currency, i.amount, i.status,
+        GREATEST(COALESCE(applied.amount_paid, 0),
+          CASE WHEN i.status = 'paid' THEN i.amount ELSE 0 END) AS amount_paid,
+        CASE
+          WHEN i.status IN ('paid', 'void') THEN 0
+          ELSE GREATEST(i.amount - COALESCE(applied.amount_paid, 0), 0)
+        END AS balance
+      FROM invoices i
+      LEFT JOIN applied ON applied.invoice_id = i.id AND applied.currency = i.currency
+      WHERE i.student_id = $1
+    )
+    SELECT currency,
+      COALESCE(SUM(amount) FILTER (WHERE status <> 'void'), 0) AS total_billed,
+      COALESCE(SUM(amount_paid) FILTER (WHERE status <> 'void'), 0) AS total_paid,
+      COALESCE(SUM(balance), 0) AS outstanding_balance
+    FROM ledger
     GROUP BY currency
+    ORDER BY currency
   `, [studentId])
-
-  const paymentsRes = await pool.query(`
-    SELECT COALESCE(SUM(amount), 0) AS total_paid, currency
-    FROM payments 
-    WHERE student_id = $1
-    GROUP BY currency
-  `, [studentId])
-
-  let totalDue = 0
-  let currency = 'UGX'
-
-  if (invoicesRes.rows.length > 0) {
-    currency = invoicesRes.rows[0].currency
-    totalDue = parseFloat(invoicesRes.rows[0].total_invoiced)
-    
-    // Subtract total paid
-    const paidMatch = paymentsRes.rows.find(p => p.currency === currency)
-    if (paidMatch) {
-      totalDue -= parseFloat(paidMatch.total_paid)
-    }
-  }
+  const balances = financialsRes.rows.map(row => ({
+    currency: row.currency,
+    totalBilled: Number(row.total_billed),
+    totalPaid: Number(row.total_paid),
+    outstandingBalance: Number(row.outstanding_balance)
+  }))
+  const primaryBalance = balances.find(balance => balance.outstandingBalance > 0) || balances[0]
 
   res.json({
     success: true,
@@ -109,8 +115,10 @@ export const getMyProfile = asyncHandler(async (req, res) => {
       applicationInfo,
       applicationChoices,
       financials: {
-        currency,
-        totalDue: Math.max(0, totalDue) // Don't show negative due if overpaid
+        currency: primaryBalance?.currency || 'UGX',
+        totalDue: primaryBalance?.outstandingBalance || 0,
+        balances,
+        isClearedForExams: balances.every(balance => balance.outstandingBalance <= 0)
       }
     }
   })
@@ -123,41 +131,57 @@ export const getMyInvoices = asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, message: 'Student record not found.' })
   }
 
-  // 1. Fetch Invoices
-  const invoicesResult = await pool.query(
-    `SELECT i.*, t.name as term_name 
-     FROM invoices i 
-     LEFT JOIN academic_terms t ON i.academic_term_id = t.id 
-     WHERE i.student_id = $1 
-     ORDER BY i.created_at DESC`,
-    [studentId]
-  )
+  const invoicesResult = await pool.query(`
+    SELECT i.*, t.name AS term_name,
+      GREATEST(COALESCE(applied.amount_paid, 0),
+        CASE WHEN i.status = 'paid' THEN i.amount ELSE 0 END) AS amount_paid,
+      CASE
+        WHEN i.status IN ('paid', 'void') THEN 0
+        ELSE GREATEST(i.amount - COALESCE(applied.amount_paid, 0), 0)
+      END AS balance,
+      CASE
+        WHEN i.status = 'void' THEN 'void'
+        WHEN i.status = 'paid' OR COALESCE(applied.amount_paid, 0) >= i.amount THEN 'paid'
+        WHEN COALESCE(applied.amount_paid, 0) > 0 THEN 'partial'
+        ELSE 'unpaid'
+      END AS ledger_status
+    FROM invoices i
+    LEFT JOIN academic_terms t ON t.id = i.academic_term_id
+    LEFT JOIN (
+      SELECT ip.invoice_id, p.currency, SUM(ip.amount_applied) AS amount_paid
+      FROM invoice_payments ip
+      JOIN payments p ON p.id = ip.payment_id
+      GROUP BY ip.invoice_id, p.currency
+    ) applied ON applied.invoice_id = i.id AND applied.currency = i.currency
+    WHERE i.student_id = $1
+    ORDER BY i.created_at DESC
+  `, [studentId])
   const invoices = invoicesResult.rows
-
-  // 2. Fetch Payments to compute totals
-  const paymentsResult = await pool.query(
-    'SELECT SUM(amount) as total_paid FROM payments WHERE student_id = $1',
-    [studentId]
-  )
-  const totalPaid = Number(paymentsResult.rows[0].total_paid) || 0
-
-  // 3. Compute Total Billed
-  const totalBilled = invoices.reduce((sum, inv) => sum + Number(inv.amount), 0)
-
-  // 4. Compute Outstanding Balance
-  const outstandingBalance = totalBilled - totalPaid
-  
-  // 5. Cleared for Exams if balance is <= 0
-  const isClearedForExams = outstandingBalance <= 0
+  const currencyTotals = new Map()
+  invoices.forEach(invoice => {
+    if (invoice.status === 'void') return
+    const total = currencyTotals.get(invoice.currency) || {
+      currency: invoice.currency,
+      totalBilled: 0,
+      totalPaid: 0,
+      outstandingBalance: 0,
+      invoiceCount: 0
+    }
+    total.totalBilled += Number(invoice.amount)
+    total.totalPaid += Number(invoice.amount_paid)
+    total.outstandingBalance += Number(invoice.balance)
+    total.invoiceCount += 1
+    currencyTotals.set(invoice.currency, total)
+  })
+  const currencies = [...currencyTotals.values()]
+  const isClearedForExams = currencies.every(total => total.outstandingBalance <= 0)
 
   res.json({
     success: true,
     data: {
       invoices,
       summary: {
-        totalBilled,
-        totalPaid,
-        outstandingBalance,
+        currencies,
         isClearedForExams
       }
     }
@@ -529,8 +553,8 @@ export const getMyAdmissionLetter = asyncHandler(async (req, res) => {
 
   const isInternational = app.country_of_residence && app.country_of_residence.toLowerCase() !== 'uganda'
   const tuitionFee = isInternational
-    ? (offeredChoice.international_tuition_fee || offeredChoice.tuition_fee)
-    : (offeredChoice.national_tuition_fee || offeredChoice.tuition_fee)
+    ? (offeredChoice.international_tuition_fee ?? offeredChoice.tuition_fee)
+    : (offeredChoice.national_tuition_fee ?? offeredChoice.tuition_fee)
   const currency = isInternational ? 'USD' : 'UGX'
 
   const pdfBuffer = await generateAdmissionLetterPdf({

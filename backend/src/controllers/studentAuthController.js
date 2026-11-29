@@ -79,7 +79,7 @@ const executeAutoAdvancement = async (studentId) => {
     // 5. Generate Invoices (Tuition + Functional)
     // We need the student's programme to get tuition fees
     const studentDataRes = await client.query(`
-      SELECT p.national_tuition_fee, p.international_tuition_fee, a.country_of_residence 
+      SELECT p.id AS programme_id, p.national_tuition_fee, p.international_tuition_fee, a.country_of_residence
       FROM students s
       JOIN programmes p ON s.programme_id = p.id
       JOIN student_accounts sa ON s.student_account_id = sa.id
@@ -104,12 +104,26 @@ const executeAutoAdvancement = async (studentId) => {
       // Invoice Functional Fees
       const funcFeesRes = await client.query(`SELECT * FROM functional_fees WHERE active = true`)
       for (const f of funcFeesRes.rows) {
-        const funcAmount = isInternational ? f.international_amount : f.national_amount
+        const funcAmount = isInternational ? (f.international_amount ?? f.amount) : (f.national_amount ?? f.amount)
         if (funcAmount && funcAmount > 0) {
           await client.query(`
             INSERT INTO invoices (student_id, academic_term_id, amount, currency, fee_type, description, due_date)
             VALUES ($1, $2, $3, $4, 'functional', $5, $6)
           `, [studentId, currentTerm.id, funcAmount, currency, f.fee_name, currentTerm.end_date])
+        }
+      }
+
+      const programmeFeesRes = await client.query(
+        'SELECT * FROM programme_fees WHERE programme_id = $1 AND active = true',
+        [sData.programme_id]
+      )
+      for (const fee of programmeFeesRes.rows) {
+        const feeAmount = isInternational ? fee.international_amount : fee.national_amount
+        if (feeAmount && feeAmount > 0) {
+          await client.query(`
+            INSERT INTO invoices (student_id, academic_term_id, amount, currency, fee_type, description, due_date)
+            VALUES ($1, $2, $3, $4, 'programme', $5, $6)
+          `, [studentId, currentTerm.id, feeAmount, currency, fee.fee_name, currentTerm.end_date])
         }
       }
     }

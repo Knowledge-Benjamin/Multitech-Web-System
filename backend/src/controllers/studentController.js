@@ -135,9 +135,27 @@ export const getStudentById = asyncHandler(async (req, res) => {
       ORDER BY t.start_date DESC
     `, [id]),
     pool.query(`
-      SELECT i.*, t.name AS term_name
+      SELECT i.*, t.name AS term_name,
+        GREATEST(COALESCE(applied.amount_paid, 0),
+          CASE WHEN i.status = 'paid' THEN i.amount ELSE 0 END) AS amount_paid,
+        CASE
+          WHEN i.status IN ('paid', 'void') THEN 0
+          ELSE GREATEST(i.amount - COALESCE(applied.amount_paid, 0), 0)
+        END AS balance,
+        CASE
+          WHEN i.status = 'void' THEN 'void'
+          WHEN i.status = 'paid' OR COALESCE(applied.amount_paid, 0) >= i.amount THEN 'paid'
+          WHEN COALESCE(applied.amount_paid, 0) > 0 THEN 'partial'
+          ELSE 'unpaid'
+        END AS ledger_status
       FROM invoices i
       LEFT JOIN academic_terms t ON i.academic_term_id = t.id
+      LEFT JOIN (
+        SELECT ip.invoice_id, p.currency, SUM(ip.amount_applied) AS amount_paid
+        FROM invoice_payments ip
+        JOIN payments p ON p.id = ip.payment_id
+        GROUP BY ip.invoice_id, p.currency
+      ) applied ON applied.invoice_id = i.id AND applied.currency = i.currency
       WHERE i.student_id = $1
       ORDER BY i.created_at DESC
     `, [id]),

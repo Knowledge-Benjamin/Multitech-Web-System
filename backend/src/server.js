@@ -49,6 +49,7 @@ import adminFacultiesRoutes from './routes/adminFaculties.js'
 import departmentsRoutes from './routes/departments.js'
 import adminDepartmentsRoutes from './routes/adminDepartments.js'
 import idCardRoutes from './routes/idCards.js'
+import adminFinanceRoutes from './routes/adminFinance.js'
 if (!process.env.JWT_SECRET) {
   console.error('FATAL ERROR: JWT_SECRET environment variable is not defined.')
   process.exit(1)
@@ -107,8 +108,12 @@ app.use(helmet({
 const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:3000',
+  'https://multitech.ac.ug',
+  'https://www.multitech.ac.ug',
+  'https://exams.multitech.ac.ug',
   'https://multitech-web-system.onrender.com',
-  'https://www.multitech-web-system.onrender.com'
+  'https://www.multitech-web-system.onrender.com',
+  'https://eportal-zv74.onrender.com'
 ]
 
 const corsOrigin = process.env.CORS_ORIGIN || ''
@@ -197,6 +202,7 @@ const initializeApp = async () => {
   app.use('/api/timetable', timetableRoutes)
   app.use('/api/lecturer', lecturerRoutes)
   app.use('/api/admin/lecturers', adminLecturersRoutes)
+  app.use('/api/admin/finance', adminFinanceRoutes)
   app.use('/api/course-units', courseUnitsRoutes)
   app.use('/api/intakes', intakesRoutes)
   app.use('/api/campuses', campusesRoutes)

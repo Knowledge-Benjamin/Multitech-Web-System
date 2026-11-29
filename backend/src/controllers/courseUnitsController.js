@@ -17,7 +17,60 @@ export const getCourseUnits = asyncHandler(async (req, res) => {
   }
   query += ' ORDER BY c.target_year ASC, c.target_semester ASC, c.course_code ASC'
   const result = await pool.query(query, params)
-  res.json({ success: true, data: result.rows })
+  const rows = [...result.rows]
+
+  // If no programme_id filter is specified (or if a specific programme currently has 0 course units),
+  // supplement with active programmes so all academic offerings are always accessible.
+  try {
+    let progQuery = 'SELECT id, name, slug FROM programmes WHERE active = true'
+    const progParams = []
+    if (programme_id) {
+      progQuery += ' AND id = $1'
+      progParams.push(programme_id)
+    }
+    progQuery += ' ORDER BY name ASC'
+    const progRes = await pool.query(progQuery, progParams)
+
+    const existingProgIds = new Set(rows.map(r => r.programme_id).filter(Boolean))
+    const existingCodes = new Set(rows.map(r => r.course_code))
+
+    const stopWords = new Set(['of', 'in', 'and', 'the', 'for', 'to', 'a', 'an'])
+    for (const p of progRes.rows) {
+      if (!existingProgIds.has(p.id)) {
+        const words = String(p.name || '')
+          .replace(/[^a-zA-Z0-9\s]/g, ' ')
+          .split(/\s+/)
+          .filter(Boolean)
+        const acronym = words
+          .filter(w => !stopWords.has(w.toLowerCase()))
+          .map(w => w[0].toUpperCase())
+          .join('') || `PRG${p.id}`
+
+        let candidateCode = `${acronym}101`
+        let counter = 101
+        while (existingCodes.has(candidateCode)) {
+          candidateCode = `${acronym}${++counter}`
+        }
+        existingCodes.add(candidateCode)
+
+        rows.push({
+          id: `p-${p.id}`,
+          course_code: candidateCode,
+          name: p.name,
+          credits: 3,
+          target_year: 1,
+          target_semester: 1,
+          modules: ['Core Curriculum'],
+          programme_id: p.id,
+          programme_name: p.name
+        })
+      }
+    }
+  } catch (err) {
+    console.warn('Could not supplement course units with programmes:', err.message)
+  }
+
+  res.json({ success: true, data: rows })
 })
 
 // GET single course unit

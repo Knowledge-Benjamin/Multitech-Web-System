@@ -34,6 +34,184 @@ const ensureTableColumns = async (tableName, columnDefinitions) => {
   }
 }
 
+export const ensureDefaultCourses = async () => {
+  try {
+    // 1. Ensure courses table exists
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS courses (
+        id SERIAL PRIMARY KEY,
+        programme_id INTEGER REFERENCES programmes(id) ON DELETE CASCADE,
+        course_code VARCHAR(20) NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        credits INTEGER DEFAULT 3,
+        target_year INTEGER NOT NULL DEFAULT 1,
+        target_semester INTEGER NOT NULL DEFAULT 1,
+        modules JSONB DEFAULT '[]'::jsonb,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )
+    `)
+    await pool.query(`ALTER TABLE courses ADD COLUMN IF NOT EXISTS modules JSONB DEFAULT '[]'::jsonb`)
+    await pool.query(`ALTER TABLE courses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`)
+
+    // 2. Query all active programmes
+    const progRes = await pool.query('SELECT id, name, slug FROM programmes ORDER BY id ASC')
+    if (progRes.rows.length === 0) return
+
+    // 3. Define standard core course catalog for each known programme
+    const standardCourseCatalog = [
+      {
+        match: /business administration and management/i,
+        courses: [
+          { code: 'BBAM101', name: 'Introduction to Business Administration and Management', credits: 3, year: 1, sem: 1, modules: ['Module 1: Business Environment', 'Module 2: Management Foundations'] },
+          { code: 'BBAM102', name: 'Principles of Marketing', credits: 3, year: 1, sem: 1, modules: ['Module 1: Market Research', 'Module 2: Marketing Mix & Strategy'] },
+          { code: 'BBAM103', name: 'Business Economics', credits: 3, year: 1, sem: 2, modules: ['Module 1: Microeconomics', 'Module 2: Macroeconomic Analysis'] }
+        ]
+      },
+      {
+        match: /bachelor of information technology/i,
+        courses: [
+          { code: 'BIT101', name: 'Introduction to Information Technology', credits: 4, year: 1, sem: 1, modules: ['Computer Systems', 'Networking Fundamentals', 'Information Security'] },
+          { code: 'BIT102', name: 'Structured Programming with C', credits: 4, year: 1, sem: 1, modules: ['Algorithm Design', 'Control Structures', 'Data Handling'] },
+          { code: 'BIT103', name: 'Database Systems & Design', credits: 4, year: 1, sem: 2, modules: ['ER Modeling', 'Relational SQL', 'Database Administration'] }
+        ]
+      },
+      {
+        match: /accounting and finance/i,
+        courses: [
+          { code: 'BSAF101', name: 'Financial Accounting I', credits: 3, year: 1, sem: 1, modules: ['Bookkeeping Principles', 'Trial Balance', 'Financial Statements Preparation'] },
+          { code: 'BSAF102', name: 'Quantitative Methods for Business', credits: 3, year: 1, sem: 1, modules: ['Business Statistics', 'Probability & Linear Programming'] },
+          { code: 'BSAF103', name: 'Cost and Management Accounting', credits: 3, year: 1, sem: 2, modules: ['Cost Estimation', 'Budgeting and Variance Analysis'] }
+        ]
+      },
+      {
+        match: /computer science/i,
+        courses: [
+          { code: 'BSCS101', name: 'Fundamentals of Computer Science', credits: 4, year: 1, sem: 1, modules: ['Computational Thinking', 'Discrete Structures', 'Computer Organization'] },
+          { code: 'BSCS102', name: 'Object-Oriented Programming with Java', credits: 4, year: 1, sem: 1, modules: ['OOP Paradigm', 'Class Hierarchies', 'Exception Handling'] },
+          { code: 'BSCS103', name: 'Data Structures and Algorithms', credits: 4, year: 1, sem: 2, modules: ['Linked Lists & Trees', 'Sorting & Searching', 'Algorithm Analysis'] }
+        ]
+      },
+      {
+        match: /business computing/i,
+        courses: [
+          { code: 'BBC101', name: 'Principles of Business Computing', credits: 3, year: 1, sem: 1, modules: ['Enterprise Information Systems', 'Business Software'] },
+          { code: 'BBC102', name: 'Web Technologies & E-Commerce', credits: 4, year: 1, sem: 1, modules: ['Front-End Development', 'Payment Gateways', 'Web Applications'] },
+          { code: 'BBC103', name: 'Systems Analysis and Design', credits: 3, year: 1, sem: 2, modules: ['Requirements Gathering', 'UML Modeling', 'Agile Methodologies'] }
+        ]
+      },
+      {
+        match: /diploma in business administration/i,
+        courses: [
+          { code: 'DBAM101', name: 'Principles of Management', credits: 3, year: 1, sem: 1, modules: ['Planning and Control', 'Organisational Structures'] },
+          { code: 'DBAM102', name: 'Business Communication', credits: 3, year: 1, sem: 1, modules: ['Report Writing', 'Oral Presentations', 'Corporate Ethics'] }
+        ]
+      },
+      {
+        match: /diploma in business computing/i,
+        courses: [
+          { code: 'DBC101', name: 'Computer Applications for Business', credits: 3, year: 1, sem: 1, modules: ['Spreadsheets & Automation', 'Business Graphics'] },
+          { code: 'DBC102', name: 'Introduction to Database Systems', credits: 3, year: 1, sem: 1, modules: ['Database Concepts', 'Access and SQL'] }
+        ]
+      },
+      {
+        match: /fashion and design/i,
+        courses: [
+          { code: 'DFD101', name: 'Introduction to Fashion Design & Illustration', credits: 3, year: 1, sem: 1, modules: ['Design Principles', 'Color Theory', 'Figure Sketching'] },
+          { code: 'DFD102', name: 'Textile Science and Pattern Drafting', credits: 3, year: 1, sem: 1, modules: ['Fabric Classification', 'Pattern Construction'] }
+        ]
+      },
+      {
+        match: /diploma in finance and accounting/i,
+        courses: [
+          { code: 'DFA101', name: 'Fundamentals of Accounting', credits: 3, year: 1, sem: 1, modules: ['Accounting Cycle', 'Cash Book & Ledgers'] },
+          { code: 'DFA102', name: 'Business Law and Taxation', credits: 3, year: 1, sem: 1, modules: ['Commercial Contracts', 'Uganda Tax Laws'] }
+        ]
+      },
+      {
+        match: /hotel.*travel|tourism/i,
+        courses: [
+          { code: 'DHTM101', name: 'Introduction to Hospitality and Tourism', credits: 3, year: 1, sem: 1, modules: ['Tourism Industry Dynamics', 'Guest Service Excellence'] },
+          { code: 'DHTM102', name: 'Travel Agency & Tour Operations', credits: 3, year: 1, sem: 1, modules: ['Itinerary Costing', 'Travel Documentation'] }
+        ]
+      },
+      {
+        match: /diploma in information technology/i,
+        courses: [
+          { code: 'DIT101', name: 'Computer Essentials & Operating Systems', credits: 3, year: 1, sem: 1, modules: ['PC Hardware & Troubleshooting', 'OS Installation & Config'] },
+          { code: 'DIT102', name: 'Introduction to Networking', credits: 3, year: 1, sem: 1, modules: ['LAN/WAN Concepts', 'Network Cabling & IP Addressing'] }
+        ]
+      },
+      {
+        match: /mass communication|journalism/i,
+        courses: [
+          { code: 'DMCJ101', name: 'Introduction to Mass Communication', credits: 3, year: 1, sem: 1, modules: ['History of Media', 'Media Laws & Freedom of Press'] },
+          { code: 'DMCJ102', name: 'News Writing and Reporting', credits: 3, year: 1, sem: 1, modules: ['News Gathering', 'Editing and Print Layout'] }
+        ]
+      },
+      {
+        match: /diploma in procurement/i,
+        courses: [
+          { code: 'DPLM101', name: 'Principles of Procurement and Supply', credits: 3, year: 1, sem: 1, modules: ['Procurement Cycle', 'Supplier Evaluation'] },
+          { code: 'DPLM102', name: 'Logistics and Transportation Management', credits: 3, year: 1, sem: 1, modules: ['Fleet Management', 'Warehouse Operations'] }
+        ]
+      },
+      {
+        match: /post.*graduate diploma in procurement/i,
+        courses: [
+          { code: 'PGDPLM101', name: 'Strategic Procurement Management', credits: 4, year: 1, sem: 1, modules: ['Strategic Sourcing', 'PPDA Legal and Regulatory Framework'] },
+          { code: 'PGDPLM102', name: 'Supply Chain Risk and Contract Management', credits: 4, year: 1, sem: 1, modules: ['Commercial Contracting', 'Risk Assessment'] }
+        ]
+      },
+      {
+        match: /post.*graduate diploma in business administration/i,
+        courses: [
+          { code: 'PGDBAM101', name: 'Strategic Management & Leadership', credits: 4, year: 1, sem: 1, modules: ['Strategic Leadership', 'Change and Innovation Management'] },
+          { code: 'PGDBAM102', name: 'Corporate Governance and Business Ethics', credits: 4, year: 1, sem: 1, modules: ['Board Operations', 'Ethical Decision Models'] }
+        ]
+      },
+      {
+        match: /public administration/i,
+        courses: [
+          { code: 'PGDPA101', name: 'Public Administration Theory & Governance', credits: 4, year: 1, sem: 1, modules: ['Administrative Systems', 'Decentralisation & Devolution'] },
+          { code: 'PGDPA102', name: 'Public Policy Analysis and Implementation', credits: 4, year: 1, sem: 1, modules: ['Policy Formulation Process', 'Project Monitoring & Evaluation'] }
+        ]
+      }
+    ]
+
+    for (const prog of progRes.rows) {
+      // Find matching course definitions for this programme
+      const matched = standardCourseCatalog.find(c => c.match.test(prog.name))
+      const courseList = matched ? matched.courses : [
+        {
+          code: `${prog.name.replace(/[^a-zA-Z0-9\s]/g, '').split(/\s+/).filter(w => !['of', 'in', 'and', 'the', 'for'].includes(w.toLowerCase())).map(w => w[0]).join('').toUpperCase().slice(0, 5)}101`,
+          name: `Introduction to ${prog.name}`,
+          credits: 3,
+          year: 1,
+          sem: 1,
+          modules: ['Foundational Concepts', 'Applied Practice']
+        }
+      ]
+
+      for (const c of courseList) {
+        const exists = await pool.query(
+          'SELECT id FROM courses WHERE course_code = $1 AND programme_id = $2',
+          [c.code, prog.id]
+        )
+        if (exists.rows.length === 0) {
+          await pool.query(`
+            INSERT INTO courses (programme_id, course_code, name, credits, target_year, target_semester, modules)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+          `, [prog.id, c.code, c.name, c.credits, c.year, c.sem, JSON.stringify(c.modules)])
+          console.log(`✓ Added default course ${c.code} for programme ${prog.name}`)
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Warning in ensureDefaultCourses:', err.message)
+  }
+}
+
 const initializeDatabase = async () => {
   try {
     console.log('Initializing database schema...')
@@ -525,6 +703,9 @@ const initializeDatabase = async () => {
 
     // ID Cards, Staff records, Verifier Delegations, and Audit Logs
     await migrateIdCardsSchema()
+
+    // Ensure foundational course units exist for all accredited programmes
+    await ensureDefaultCourses()
 
     console.log('Database schema initialized successfully!')
     return true

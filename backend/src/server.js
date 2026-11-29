@@ -68,11 +68,14 @@ const PORT = process.env.PORT || 3000
 // Disable ETag to prevent 304 Not Modified responses
 app.disable('etag')
 
-// Enforce HTTPS in production
+// Enforce HTTPS and canonical www host in production
 if (process.env.NODE_ENV === 'production') {
   app.use((req, res, next) => {
-    if (req.header('x-forwarded-proto') !== 'https') {
-      return res.redirect(301, `https://${req.header('host')}${req.url}`)
+    const rawHost = req.header('host') || ''
+    const isApex = rawHost.toLowerCase() === 'multitech.ac.ug'
+    const canonicalHost = isApex ? 'www.multitech.ac.ug' : rawHost
+    if (req.header('x-forwarded-proto') !== 'https' || isApex) {
+      return res.redirect(301, `https://${canonicalHost}${req.url}`)
     }
     next()
   })

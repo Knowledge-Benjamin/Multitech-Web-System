@@ -275,6 +275,7 @@ function App() {
         {/* Lecturer Routes */}
         <Route path="/lecturer/login" element={<LecturerLogin />} />
         <Route path="/lecturer/dashboard" element={<ProtectedLecturerRoute><LecturerDashboard /></ProtectedLecturerRoute>} />
+        <Route path="/lecturer/courses" element={<ProtectedLecturerRoute><LecturerDashboard /></ProtectedLecturerRoute>} />
         <Route path="/lecturer/courses/:courseId" element={<ProtectedLecturerRoute><LecturerCourseDetails /></ProtectedLecturerRoute>} />
         <Route path="/lecturer/timetable" element={<ProtectedLecturerRoute><LecturerTimetable /></ProtectedLecturerRoute>} />
         <Route path="/lecturer/attendance" element={<ProtectedLecturerRoute><LecturerAttendance /></ProtectedLecturerRoute>} />

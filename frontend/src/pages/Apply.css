@@ -158,13 +158,13 @@
 .scope-apply .progress-step {
   position: relative;
   display: grid;
-  min-width: 112px;
-  min-height: 66px;
-  flex: 1 0 112px;
-  grid-template-columns: 30px 16px minmax(0, 1fr);
+  min-width: 96px;
+  min-height: 58px;
+  flex: 1 0 96px;
+  grid-template-columns: 28px 14px minmax(0, 1fr);
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.55rem 0.6rem;
+  gap: 0.4rem;
+  padding: 0.5rem 0.5rem;
   border: 1px solid transparent;
   border-radius: 13px;
   color: #718196;
@@ -1080,7 +1080,7 @@
 }
 
 .scope-apply .fade-in-item {
-  animation: apply-enter 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  animation: apply-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes apply-enter {
@@ -1092,6 +1092,289 @@
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* Directional Slide + Fade Stepper */
+.scope-apply .step-viewport {
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.scope-apply .step-panel {
+  will-change: transform, opacity;
+}
+
+.scope-apply .step-panel.is-entering-forward {
+  animation: step-enter-forward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.scope-apply .step-panel.is-entering-backward {
+  animation: step-enter-backward 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.scope-apply .step-panel.is-exiting-forward {
+  pointer-events: none;
+  animation: step-exit-forward 160ms ease-in both;
+}
+
+.scope-apply .step-panel.is-exiting-backward {
+  pointer-events: none;
+  animation: step-exit-backward 160ms ease-in both;
+}
+
+.scope-apply .step-panel.is-shaking {
+  animation: step-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes step-enter-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(26px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes step-enter-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-26px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes step-exit-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-26px, 0, 0);
+  }
+}
+
+@keyframes step-exit-backward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(26px, 0, 0);
+  }
+}
+
+@keyframes step-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  22% { transform: translate3d(-6px, 0, 0); }
+  48% { transform: translate3d(5px, 0, 0); }
+  74% { transform: translate3d(-3px, 0, 0); }
+}
+
+.scope-apply .step-heading-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.45rem;
+  color: #77889a;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.scope-apply .editing-review-pill {
+  padding: 0.16rem 0.55rem;
+  border: 1px solid rgba(215, 173, 74, 0.35);
+  border-radius: 999px;
+  color: #81672d;
+  background: #fcf8ec;
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+}
+
+.scope-apply .step-title-focus:focus {
+  outline: none;
+}
+
+/* Tappable Gender Pills */
+.scope-apply .field-group-label {
+  display: block;
+  margin-bottom: 0.45rem;
+  color: #344b61;
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.scope-apply .pill-choice-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.scope-apply .pill-choice {
+  display: inline-flex;
+  min-height: 46px;
+  min-width: 108px;
+  flex: 1 1 108px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  padding: 0.65rem 1.1rem;
+  border: 1px solid #d5dee7;
+  border-radius: 12px;
+  color: #344b61;
+  background: #fff;
+  font-family: var(--font-family-sans);
+  font-size: 0.9rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+
+.scope-apply .pill-choice:hover {
+  border-color: #8fb1cc;
+  background: #f6fafe;
+}
+
+.scope-apply .pill-choice:active {
+  transform: scale(0.985);
+}
+
+.scope-apply .pill-choice.selected {
+  border-color: #145a93;
+  color: #145a93;
+  background: #eff5fa;
+  font-weight: 650;
+  box-shadow: 0 0 0 2px rgba(20, 90, 147, 0.12);
+}
+
+.scope-apply .pill-choice-group.has-error .pill-choice {
+  border-color: #df9a9a;
+}
+
+.scope-apply .pill-choice:focus-visible,
+.scope-apply .option-card:focus-visible {
+  outline: 3px solid rgba(0, 82, 204, 0.4);
+  outline-offset: 2px;
+}
+
+/* Tappable Funding Cards */
+.scope-apply .option-card-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.7rem;
+  margin-bottom: 0.4rem;
+}
+
+.scope-apply .option-card {
+  display: flex;
+  width: 100%;
+  min-height: 58px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 1.2rem;
+  border: 1px solid #d5dee7;
+  border-radius: 14px;
+  color: #203b57;
+  background: #fff;
+  font-family: var(--font-family-sans);
+  font-size: 0.94rem;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 120ms ease;
+}
+
+.scope-apply .option-card:hover {
+  border-color: #7ea3c2;
+  background: #f6fafe;
+  box-shadow: 0 6px 18px rgba(15, 42, 75, 0.05);
+}
+
+.scope-apply .option-card:active {
+  transform: scale(0.99);
+}
+
+.scope-apply .option-card.selected {
+  border-color: #145a93;
+  color: #102b4e;
+  background: #eff5fa;
+  font-weight: 650;
+  box-shadow: 0 0 0 2px rgba(20, 90, 147, 0.14);
+}
+
+.scope-apply .option-card-grid.has-error .option-card {
+  border-color: #df9a9a;
+}
+
+.scope-apply .option-card-check {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1.5px solid #cbd7e1;
+  border-radius: 50%;
+  color: #fff;
+  background: #fff;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.scope-apply .option-card.selected .option-card-check {
+  border-color: #145a93;
+  background: #145a93;
+}
+
+/* Drag-over state & missing docs callout */
+.scope-apply .upload-dropzone.is-dragging {
+  border-color: #145a93;
+  background: #ebf3fa;
+  box-shadow: 0 0 0 3px rgba(20, 90, 147, 0.12);
+}
+
+.scope-apply .missing-docs-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid rgba(215, 173, 74, 0.45);
+  border-radius: 14px;
+  color: #6f5520;
+  background: #fcf8ec;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.scope-apply .missing-docs-text {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 550;
+}
+
+.scope-apply .missing-docs-text svg {
+  flex: 0 0 auto;
+  color: #b28c3d;
+}
+
+.scope-apply .doc-check-row.is-missing {
+  color: #a94444;
+}
+
+.scope-apply .doc-check-row.is-missing svg {
+  color: #c75151;
 }
 
 .scope-apply.success-container {
@@ -1388,7 +1671,36 @@
   }
 
   .scope-apply .wizard-progress-card {
+    padding: 0.9rem 1rem;
     border-radius: 19px 19px 0 0;
+  }
+
+  .scope-apply .wizard-progress {
+    display: none;
+  }
+
+  .scope-apply .progress-bar-container {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .scope-apply .form-control {
+    min-height: 48px;
+    font-size: 16px;
+  }
+
+  .scope-apply .option-card,
+  .scope-apply .pill-choice {
+    min-height: 50px;
+  }
+
+  .scope-apply .missing-docs-alert {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .scope-apply .missing-docs-alert .button {
+    width: 100%;
   }
 
   .scope-apply .wizard-body {
@@ -1424,8 +1736,9 @@
 
   .scope-apply .step-actions .button {
     min-width: 0;
-    padding: 0.7rem 0.85rem;
-    font-size: 0.78rem;
+    min-height: 48px;
+    padding: 0.72rem 0.95rem;
+    font-size: 0.84rem;
   }
 
   .scope-apply .field-message {

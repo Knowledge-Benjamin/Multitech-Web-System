@@ -1,26 +1,103 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import {
   Check, UploadCloud, FileText, Trash2, Copy, Download, AlertCircle,
   CheckCircle2, Sparkles, ArrowRight, ArrowLeft, Edit3, ShieldCheck,
-  User, Mail, Phone, MapPin, School, CreditCard
+  User, Mail, Phone, MapPin, School, CreditCard, Globe, GraduationCap, Wallet
 } from 'lucide-react'
 import { useApiQuery } from '../hooks/useApiQuery'
 import './Apply.css'
 import Seo from '../components/Seo'
 
 const STEPS = [
-  { id: 'intake', title: 'Intake & Choices', icon: School, desc: 'Select intake term and programme preferences' },
-  { id: 'personal', title: 'Personal Details', icon: User, desc: 'Legal name and personal identification' },
-  { id: 'contact', title: 'Contact & Location', icon: MapPin, desc: 'Email address, telephone, and residence' },
-  { id: 'kin', title: 'Next of Kin', icon: ShieldCheck, desc: 'Emergency contact or guardian details' },
-  { id: 'academic', title: 'Academic History', icon: School, desc: 'Secondary or prior tertiary qualifications' },
-  { id: 'documents', title: 'Documents & Funding', icon: UploadCloud, desc: 'Passport photograph, ID, and certificates' },
-  { id: 'review', title: 'Review & Submit', icon: CheckCircle2, desc: 'Verify all details and complete submission' }
+  { id: 'intake', title: 'Choices', icon: School },
+  { id: 'identity', title: 'Identity', icon: User },
+  { id: 'background', title: 'Background', icon: Globe },
+  { id: 'contact', title: 'Contact', icon: MapPin },
+  { id: 'kin', title: 'Next of Kin', icon: ShieldCheck },
+  { id: 'academic', title: 'Academics', icon: GraduationCap },
+  { id: 'funding', title: 'Funding', icon: Wallet },
+  { id: 'documents', title: 'Documents', icon: UploadCloud },
+  { id: 'review', title: 'Review', icon: CheckCircle2 }
 ]
 
+const STEP_INDEX_BY_ID = Object.fromEntries(STEPS.map((s, i) => [s.id, i]))
+const LEGACY_STEP_MAP = ['intake', 'identity', 'contact', 'kin', 'academic', 'documents', 'review']
+
+const FUNDING_OPTIONS = [
+  { value: 'Self', label: 'Self / Family' },
+  { value: 'Government Scholarship', label: 'Government Loan / Scholarship' },
+  { value: 'Private Scholarship', label: 'Private Scholarship' },
+  { value: 'Corporate Sponsor', label: 'Employer / Corporate' },
+  { value: 'Other', label: 'Other' }
+]
+
+const GENDER_OPTIONS = ['Male', 'Female', 'Other']
+const MARITAL_OPTIONS = ['Single', 'Married', 'Divorced', 'Widowed']
+
+const MAX_FILE_SIZE = 10 * 1024 * 1024
+const MAX_NATIONAL_ID_FILES = 3
+const MAX_ACADEMIC_FILES = 10
+const EXIT_DURATION_MS = 160
+const AUTO_ADVANCE_MS = 260
+
 const DRAFT_KEY = 'mbs_applicant_draft_v2'
+
+const EMPTY_FORM = {
+  intake_id: '',
+  choices: [{ programme_intake_id: '', campus_id: '' }],
+  first_name: '',
+  middle_name: '',
+  last_name: '',
+  gender: '',
+  date_of_birth: '',
+  marital_status: '',
+  nationality: 'Ugandan',
+  country_of_residence: 'Uganda',
+  id_number: '',
+  religion: '',
+  disability_disclosed: false,
+  disability_details: '',
+  phone: '',
+  email: '',
+  address: '',
+  town: '',
+  county: '',
+  kin_name: '',
+  kin_relationship: '',
+  kin_phone: '',
+  kin_email: '',
+  kin_address: '',
+  academic_history: [
+    { institution: '', qualification: '', year_completed: '', grade: '' }
+  ],
+  funding_source: ''
+}
+
+const getMaxDob = () => {
+  const d = new Date()
+  d.setFullYear(d.getFullYear() - 10)
+  return d.toISOString().slice(0, 10)
+}
+
+const prefersReducedMotion = () =>
+  typeof window !== 'undefined' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+const resolveStepIndex = (idVal, numericLegacy) => {
+  if (typeof idVal === 'string' && idVal in STEP_INDEX_BY_ID) {
+    return STEP_INDEX_BY_ID[idVal]
+  }
+  if (typeof numericLegacy === 'number' && numericLegacy >= 0) {
+    const mappedId = LEGACY_STEP_MAP[numericLegacy]
+    if (mappedId && mappedId in STEP_INDEX_BY_ID) {
+      return STEP_INDEX_BY_ID[mappedId]
+    }
+    return Math.min(numericLegacy, STEPS.length - 1)
+  }
+  return 0
+}
 
 export default function Apply() {
   const [searchParams] = useSearchParams()
@@ -32,50 +109,32 @@ export default function Apply() {
 
   const [currentStep, setCurrentStep] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
+  const [returnToReview, setReturnToReview] = useState(false)
+  const [transitionDir, setTransitionDir] = useState('forward')
+  const [isExiting, setIsExiting] = useState(false)
+  const [stepShake, setStepShake] = useState(false)
   const [draftRestored, setDraftRestored] = useState(false)
   const [copyFeedback, setCopyFeedback] = useState(false)
   const [downloadingSlip, setDownloadingSlip] = useState(false)
   const [slipError, setSlipError] = useState('')
+  const [dragZone, setDragZone] = useState(null)
+
   const wizardRef = useRef(null)
   const stepRefs = useRef([])
+  const headingRef = useRef(null)
+  const isTransitioningRef = useRef(false)
+  const hasNavigatedRef = useRef(false)
+  const exitTimerRef = useRef(null)
+  const autoAdvanceTimerRef = useRef(null)
+  const shakeTimerRef = useRef(null)
+  const passportPreviewRef = useRef(null)
 
-  // Errors state for inline validation
   const [errors, setErrors] = useState({})
+  const [formData, setFormData] = useState(() => ({
+    ...EMPTY_FORM,
+    intake_id: initialIntakeId
+  }))
 
-  // Form State
-  const [formData, setFormData] = useState({
-    intake_id: initialIntakeId,
-    choices: [{ programme_intake_id: '', campus_id: '' }],
-
-    first_name: '',
-    middle_name: '',
-    last_name: '',
-    gender: '',
-    date_of_birth: '',
-    marital_status: '',
-    nationality: 'Ugandan',
-    country_of_residence: 'Uganda',
-    id_number: '',
-    religion: '',
-    disability_disclosed: false,
-    disability_details: '',
-    phone: '',
-    email: '',
-    address: '',
-    town: '',
-    county: '',
-    kin_name: '',
-    kin_relationship: '',
-    kin_phone: '',
-    kin_email: '',
-    kin_address: '',
-    academic_history: [
-      { institution: '', qualification: '', year_completed: '', grade: '' }
-    ],
-    funding_source: ''
-  })
-
-  // File State & Previews
   const [files, setFiles] = useState({
     passport_photo: null,
     national_id: [],
@@ -86,6 +145,21 @@ export default function Apply() {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const [successData, setSuccessData] = useState(null)
+
+  // Keep latest preview URL in ref for reliable unmount cleanup
+  useEffect(() => {
+    passportPreviewRef.current = passportPreview
+  }, [passportPreview])
+
+  // Cleanup timers and object URL on unmount
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
+      if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current)
+      if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current)
+      if (passportPreviewRef.current) URL.revokeObjectURL(passportPreviewRef.current)
+    }
+  }, [])
 
   // API Queries
   const {
@@ -116,56 +190,70 @@ export default function Apply() {
   } = useApiQuery('/campuses', 'activeCampuses')
   const campuses = campRes?.data || []
 
-  // 1. Restore draft on initial load
+  // 1. Restore draft on initial load (with legacy v2 step mapping)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(DRAFT_KEY)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        if (parsed.formData && !initialProgrammeId) {
-          setFormData(prev => ({ ...prev, ...parsed.formData }))
-          if (typeof parsed.currentStep === 'number') {
-            setCurrentStep(parsed.currentStep)
-            setMaxStepReached(Math.max(parsed.currentStep, parsed.maxStepReached || 0))
-          }
-          setDraftRestored(true)
-        }
-      }
+      if (!saved || initialProgrammeId) return
+      const parsed = JSON.parse(saved)
+      if (!parsed?.formData) return
+
+      const restoredChoices = Array.isArray(parsed.formData.choices) && parsed.formData.choices.length > 0
+        ? parsed.formData.choices
+        : [{ programme_intake_id: '', campus_id: '' }]
+      const restoredAcademic = Array.isArray(parsed.formData.academic_history) && parsed.formData.academic_history.length > 0
+        ? parsed.formData.academic_history
+        : [{ institution: '', qualification: '', year_completed: '', grade: '' }]
+
+      setFormData(prev => ({
+        ...prev,
+        ...parsed.formData,
+        intake_id: initialIntakeId || parsed.formData.intake_id || '',
+        choices: restoredChoices,
+        academic_history: restoredAcademic
+      }))
+
+      const restoredStep = resolveStepIndex(parsed.stepId, parsed.currentStep)
+      const restoredMax = resolveStepIndex(parsed.maxStepId, parsed.maxStepReached)
+      setCurrentStep(restoredStep)
+      setMaxStepReached(Math.max(restoredStep, restoredMax))
+      setDraftRestored(true)
     } catch (e) {
       console.warn('Could not restore draft:', e)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 2. Auto-save draft on changes (excluding files)
+  // 2. Auto-save draft (excluding files)
   useEffect(() => {
-    if (!successData) {
-      const timer = setTimeout(() => {
-        try {
-          localStorage.setItem(DRAFT_KEY, JSON.stringify({
-            formData,
-            currentStep,
-            maxStepReached,
-            updatedAt: new Date().toISOString()
-          }))
-        } catch (e) {
-          // ignore storage quota issues
-        }
-      }, 500)
-      return () => clearTimeout(timer)
-    }
+    if (successData) return
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+          version: 3,
+          formData,
+          currentStep,
+          stepId: STEPS[currentStep]?.id,
+          maxStepReached,
+          maxStepId: STEPS[maxStepReached]?.id,
+          updatedAt: new Date().toISOString()
+        }))
+      } catch {
+        // ignore storage quota issues
+      }
+    }, 450)
+    return () => clearTimeout(timer)
   }, [formData, currentStep, maxStepReached, successData])
 
-  useEffect(() => {
-    return () => {
-      if (passportPreview) URL.revokeObjectURL(passportPreview)
-    }
-  }, [passportPreview])
-
+  // Keep active step pill visible & focus heading after user-initiated transitions
   useEffect(() => {
     const activeStep = stepRefs.current[currentStep]
     if (activeStep && currentStep > 0) {
-      const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+      const behavior = prefersReducedMotion() ? 'auto' : 'smooth'
       activeStep.scrollIntoView({ behavior, block: 'nearest', inline: 'center' })
+    }
+    if (hasNavigatedRef.current && headingRef.current) {
+      headingRef.current.focus({ preventScroll: true })
     }
   }, [currentStep])
 
@@ -178,7 +266,7 @@ export default function Apply() {
         setFormData(p => ({ ...p, intake_id: intakes[0].id.toString() }))
       }
     }
-  }, [intakes, initialIntakeId])
+  }, [intakes, initialIntakeId, formData.intake_id])
 
   // 4. Pre-select programme from URL parameter (?programme=...)
   useEffect(() => {
@@ -189,7 +277,7 @@ export default function Apply() {
       if (matched) {
         const availableCampuses = matched.campus_ids || []
         let selectedCampus = ''
-        if (initialCampusId && availableCampuses.includes(parseInt(initialCampusId))) {
+        if (initialCampusId && availableCampuses.includes(parseInt(initialCampusId, 10))) {
           selectedCampus = initialCampusId
         } else if (availableCampuses.length === 1) {
           selectedCampus = availableCampuses[0].toString()
@@ -207,41 +295,84 @@ export default function Apply() {
     }
   }, [programmes, initialProgrammeId, initialCampusId])
 
+  const cancelPendingTimers = useCallback(() => {
+    if (autoAdvanceTimerRef.current) {
+      clearTimeout(autoAdvanceTimerRef.current)
+      autoAdvanceTimerRef.current = null
+    }
+  }, [])
+
+  const scrollToWizardIfNeeded = useCallback(() => {
+    const el = wizardRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (rect.top < 0 || rect.top > 220) {
+      const behavior = prefersReducedMotion() ? 'auto' : 'smooth'
+      el.scrollIntoView({ behavior, block: 'start' })
+    }
+  }, [])
+
+  const transitionToStep = useCallback((targetIndex, options = {}) => {
+    const clamped = Math.max(0, Math.min(targetIndex, STEPS.length - 1))
+    if (clamped === currentStep && !options.force) return
+    if (isTransitioningRef.current) return
+
+    cancelPendingTimers()
+    hasNavigatedRef.current = true
+    const dir = options.direction || (clamped >= currentStep ? 'forward' : 'backward')
+    setTransitionDir(dir)
+
+    const applyStepChange = () => {
+      setCurrentStep(clamped)
+      if (!options.preserveMax) {
+        setMaxStepReached(prev => Math.max(prev, clamped))
+      }
+      if (options.returnToReview !== undefined) {
+        setReturnToReview(options.returnToReview)
+      }
+      setIsExiting(false)
+      isTransitioningRef.current = false
+      scrollToWizardIfNeeded()
+    }
+
+    if (prefersReducedMotion()) {
+      applyStepChange()
+      return
+    }
+
+    isTransitioningRef.current = true
+    setIsExiting(true)
+    exitTimerRef.current = setTimeout(applyStepChange, EXIT_DURATION_MS)
+  }, [currentStep, cancelPendingTimers, scrollToWizardIfNeeded])
+
+  const triggerShake = useCallback(() => {
+    if (prefersReducedMotion()) return
+    setStepShake(false)
+    if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current)
+    requestAnimationFrame(() => {
+      setStepShake(true)
+      shakeTimerRef.current = setTimeout(() => setStepShake(false), 380)
+    })
+  }, [])
+
   // Clear draft
   const handleClearDraft = () => {
+    cancelPendingTimers()
     localStorage.removeItem(DRAFT_KEY)
     setDraftRestored(false)
+    setReturnToReview(false)
+    setErrors({})
     setFormData({
-      intake_id: intakes[0]?.id ? intakes[0].id.toString() : '',
-      choices: [{ programme_intake_id: '', campus_id: '' }],
-      first_name: '',
-      middle_name: '',
-      last_name: '',
-      gender: '',
-      date_of_birth: '',
-      marital_status: '',
-      nationality: 'Ugandan',
-      country_of_residence: 'Uganda',
-      id_number: '',
-      religion: '',
-      disability_disclosed: false,
-      disability_details: '',
-      phone: '',
-      email: '',
-      address: '',
-      town: '',
-      county: '',
-      kin_name: '',
-      kin_relationship: '',
-      kin_phone: '',
-      kin_email: '',
-      kin_address: '',
-      academic_history: [{ institution: '', qualification: '', year_completed: '', grade: '' }],
-      funding_source: ''
+      ...EMPTY_FORM,
+      intake_id: intakes.length === 1 ? intakes[0].id.toString() : ''
     })
+    if (passportPreviewRef.current) {
+      URL.revokeObjectURL(passportPreviewRef.current)
+      passportPreviewRef.current = null
+    }
     setPassportPreview(null)
     setFiles({ passport_photo: null, national_id: [], academic_docs: [] })
-    setCurrentStep(0)
+    transitionToStep(0, { direction: 'backward', returnToReview: false })
     setMaxStepReached(0)
   }
 
@@ -255,22 +386,30 @@ export default function Apply() {
     }
   }
 
+  const handleFieldSelect = (name, value) => {
+    setFormData(prev => ({ ...prev, [name]: value }))
+    if (errors[name]) {
+      setErrors(prev => ({ ...prev, [name]: null }))
+    }
+  }
+
   // Handle Programme Choices
   const handleChoiceChange = (index, field, value) => {
     const newChoices = [...formData.choices]
     newChoices[index] = { ...newChoices[index], [field]: value }
     if (field === 'programme_intake_id') {
       newChoices[index].campus_id = ''
-      // If programme has only 1 campus, auto-select it
       const selectedProg = programmes.find(p => p.programme_intake_id.toString() === value)
       if (selectedProg?.campus_ids?.length === 1) {
         newChoices[index].campus_id = selectedProg.campus_ids[0].toString()
       }
     }
     setFormData(prev => ({ ...prev, choices: newChoices }))
-    if (errors[`choice_${index}_${field}`]) {
-      setErrors(prev => ({ ...prev, [`choice_${index}_${field}`]: null }))
-    }
+    setErrors(prev => ({
+      ...prev,
+      [`choice_${index}_${field}`]: null,
+      [`choice_${index}_campus_id`]: field === 'programme_intake_id' ? null : prev[`choice_${index}_campus_id`]
+    }))
   }
 
   const addChoice = () => {
@@ -286,19 +425,39 @@ export default function Apply() {
     const newChoices = [...formData.choices]
     newChoices.splice(index, 1)
     setFormData(prev => ({ ...prev, choices: newChoices }))
+    setErrors(prev => {
+      const next = { ...prev }
+      Object.keys(next).forEach(k => {
+        if (k.startsWith('choice_')) delete next[k]
+      })
+      return next
+    })
   }
 
-  // File Handlers with Previews
+  // File Handlers with Previews & Memory Cleanup
   const setPassportPhoto = (file) => {
     if (!file) return
-
-    if (file.size > 10 * 1024 * 1024) {
-      setErrors(prev => ({ ...prev, passport_photo: 'Choose a passport photograph smaller than 10MB.' }))
+    if (file.size > MAX_FILE_SIZE) {
+      setErrors(prev => ({ ...prev, passport_photo: 'File must be 10MB or smaller.' }))
       return
     }
+    if (passportPreviewRef.current) {
+      URL.revokeObjectURL(passportPreviewRef.current)
+    }
+    const url = URL.createObjectURL(file)
+    passportPreviewRef.current = url
     setFiles(prev => ({ ...prev, passport_photo: file }))
-    setPassportPreview(URL.createObjectURL(file))
+    setPassportPreview(url)
     setErrors(prev => ({ ...prev, passport_photo: null }))
+  }
+
+  const clearPassportPhoto = () => {
+    if (passportPreviewRef.current) {
+      URL.revokeObjectURL(passportPreviewRef.current)
+      passportPreviewRef.current = null
+    }
+    setPassportPreview(null)
+    setFiles(p => ({ ...p, passport_photo: null }))
   }
 
   const handlePassportPhotoChange = (e) => {
@@ -308,35 +467,52 @@ export default function Apply() {
 
   const handlePassportPhotoDrop = (e) => {
     e.preventDefault()
+    setDragZone(null)
     setPassportPhoto(e.dataTransfer.files?.[0])
   }
 
-  const addMultipleFiles = (fileList, fieldName) => {
+  const addMultipleFiles = (fileList, fieldName, maxCount) => {
     const selected = Array.from(fileList || [])
     if (selected.length === 0) return
 
-    const oversized = selected.filter(f => f.size > 10 * 1024 * 1024)
-    const valid = selected.filter(f => f.size <= 10 * 1024 * 1024)
-    setFiles(prev => ({
-      ...prev,
-      [fieldName]: [...prev[fieldName], ...valid]
-    }))
+    const existing = files[fieldName] || []
+    const remainingSlots = Math.max(0, maxCount - existing.length)
+
+    const validSize = selected.filter(f => f.size <= MAX_FILE_SIZE)
+    const oversizedCount = selected.length - validSize.length
+    const toAdd = validSize.slice(0, remainingSlots)
+    const overflowCount = validSize.length - toAdd.length
+
+    if (toAdd.length > 0) {
+      setFiles(prev => ({
+        ...prev,
+        [fieldName]: [...prev[fieldName], ...toAdd]
+      }))
+    }
+
+    const messages = []
+    if (oversizedCount > 0) {
+      messages.push(`${oversizedCount} file(s) skipped (max 10MB each).`)
+    }
+    if (overflowCount > 0) {
+      messages.push(`Maximum ${maxCount} file(s) allowed here.`)
+    }
+
     setErrors(prev => ({
       ...prev,
-      [fieldName]: oversized.length
-        ? `${oversized.length} file(s) were not added because each file must be 10MB or smaller.`
-        : null
+      [fieldName]: messages.length ? messages.join(' ') : null
     }))
   }
 
-  const handleMultipleFiles = (e, fieldName) => {
-    addMultipleFiles(e.target.files, fieldName)
+  const handleMultipleFiles = (e, fieldName, maxCount) => {
+    addMultipleFiles(e.target.files, fieldName, maxCount)
     e.target.value = ''
   }
 
-  const handleFileDrop = (e, fieldName) => {
+  const handleFileDrop = (e, fieldName, maxCount) => {
     e.preventDefault()
-    addMultipleFiles(e.dataTransfer.files, fieldName)
+    setDragZone(null)
+    addMultipleFiles(e.dataTransfer.files, fieldName, maxCount)
   }
 
   const removeFile = (fieldName, index) => {
@@ -345,6 +521,9 @@ export default function Apply() {
       updated.splice(index, 1)
       return { ...prev, [fieldName]: updated }
     })
+    if (errors[fieldName]) {
+      setErrors(prev => ({ ...prev, [fieldName]: null }))
+    }
   }
 
   // Academic History Rows
@@ -359,105 +538,214 @@ export default function Apply() {
   }
 
   const updateAcademicRow = (index, field, value) => {
-    const newHistory = [...formData.academic_history]
-    newHistory[index][field] = value
-    setFormData(prev => ({ ...prev, academic_history: newHistory }))
+    setFormData(prev => {
+      const newHistory = prev.academic_history.map((row, i) =>
+        i === index ? { ...row, [field]: value } : row
+      )
+      return { ...prev, academic_history: newHistory }
+    })
   }
 
   const removeAcademicRow = (index) => {
-    const newHistory = [...formData.academic_history]
-    newHistory.splice(index, 1)
-    setFormData(prev => ({ ...prev, academic_history: newHistory }))
+    setFormData(prev => {
+      const newHistory = [...prev.academic_history]
+      newHistory.splice(index, 1)
+      return { ...prev, academic_history: newHistory }
+    })
   }
 
-  // Step Validation
-  const validateStep = (stepIndex) => {
+  // Validation per step (returns error map)
+  const getStepErrors = (stepIndex) => {
     const errs = {}
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
     if (stepIndex === 0) {
-      if (!formData.intake_id) errs.intake_id = 'Please select an intake session.'
+      if (!formData.intake_id) errs.intake_id = 'Select an intake.'
       if (!formData.choices[0]?.programme_intake_id) {
-        errs.choice_0_programme_intake_id = 'Please select your 1st choice programme.'
+        errs.choice_0_programme_intake_id = 'Select your 1st choice programme.'
       }
       if (!formData.choices[0]?.campus_id) {
-        errs.choice_0_campus_id = 'Please select a campus for your 1st choice.'
+        errs.choice_0_campus_id = 'Select a campus.'
       }
+      const seenPairs = new Set()
+      formData.choices.forEach((choice, idx) => {
+        if (idx > 0 && (choice.programme_intake_id || choice.campus_id)) {
+          if (!choice.programme_intake_id) {
+            errs[`choice_${idx}_programme_intake_id`] = 'Select a programme or remove this row.'
+          }
+          if (!choice.campus_id) {
+            errs[`choice_${idx}_campus_id`] = 'Select a campus or remove this row.'
+          }
+        }
+        if (choice.programme_intake_id && choice.campus_id) {
+          const key = `${choice.programme_intake_id}-${choice.campus_id}`
+          if (seenPairs.has(key)) {
+            errs[`choice_${idx}_programme_intake_id`] = 'Duplicate choice — pick another programme or campus.'
+          }
+          seenPairs.add(key)
+        }
+      })
     } else if (stepIndex === 1) {
       if (!formData.first_name.trim()) errs.first_name = 'First name is required.'
       if (!formData.last_name.trim()) errs.last_name = 'Last name is required.'
-      if (!formData.gender) errs.gender = 'Please select your gender.'
-      if (!formData.date_of_birth) errs.date_of_birth = 'Date of birth is required.'
+      if (!formData.gender) errs.gender = 'Select your gender.'
+      if (!formData.date_of_birth) {
+        errs.date_of_birth = 'Date of birth is required.'
+      } else if (formData.date_of_birth > getMaxDob()) {
+        errs.date_of_birth = 'Enter a valid date of birth.'
+      }
+    } else if (stepIndex === 2) {
       if (!formData.nationality.trim()) errs.nationality = 'Nationality is required.'
       if (!formData.country_of_residence.trim()) errs.country_of_residence = 'Country of residence is required.'
-    } else if (stepIndex === 2) {
+    } else if (stepIndex === 3) {
       if (!formData.email.trim()) {
         errs.email = 'Email address is required.'
-      } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
-        errs.email = 'Please enter a valid email address.'
+      } else if (!emailRe.test(formData.email.trim())) {
+        errs.email = 'Enter a valid email address.'
       }
       if (!formData.phone.trim()) {
         errs.phone = 'Phone number is required.'
       } else if (formData.phone.replace(/[^0-9]/g, '').length < 9) {
-        errs.phone = 'Please enter a valid phone number (at least 9 digits).'
+        errs.phone = 'Enter at least 9 digits.'
       }
-    } else if (stepIndex === 3) {
-      if (!formData.kin_name.trim()) errs.kin_name = 'Emergency contact / Kin name is required.'
-      if (!formData.kin_relationship.trim()) errs.kin_relationship = 'Relationship is required (e.g. Parent, Guardian).'
-      if (!formData.kin_phone.trim()) errs.kin_phone = 'Kin telephone number is required.'
-    } else if (stepIndex === 5) {
-      if (!formData.funding_source) errs.funding_source = 'Please select your primary source of funding.'
-      if (!files.passport_photo) errs.passport_photo = 'A recent passport photograph is required.'
+    } else if (stepIndex === 4) {
+      if (!formData.kin_name.trim()) errs.kin_name = 'Name is required.'
+      if (!formData.kin_relationship.trim()) errs.kin_relationship = 'Relationship is required.'
+      if (!formData.kin_phone.trim()) {
+        errs.kin_phone = 'Phone number is required.'
+      } else if (formData.kin_phone.replace(/[^0-9]/g, '').length < 9) {
+        errs.kin_phone = 'Enter at least 9 digits.'
+      }
+      if (formData.kin_email.trim() && !emailRe.test(formData.kin_email.trim())) {
+        errs.kin_email = 'Enter a valid email address.'
+      }
+    } else if (stepIndex === 6) {
+      if (!formData.funding_source) errs.funding_source = 'Select a funding source.'
+    } else if (stepIndex === 7) {
+      if (!files.passport_photo) errs.passport_photo = 'Passport photo is required.'
       if (files.academic_docs.length === 0) {
-        errs.academic_docs = 'Please upload at least one academic certificate or transcript.'
+        errs.academic_docs = 'Upload at least one academic document.'
       }
     }
+    return errs
+  }
 
+  const focusFirstError = (errs) => {
+    const firstKey = Object.keys(errs)[0]
+    if (!firstKey) return
+    requestAnimationFrame(() => {
+      const element =
+        document.querySelector(`[name="${firstKey}"]`) ||
+        document.querySelector('.step-content .has-error')
+      if (element) {
+        element.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' })
+        if (typeof element.focus === 'function' && element.tagName !== 'LABEL') {
+          element.focus({ preventScroll: true })
+        }
+      }
+    })
+  }
+
+  const validateStep = (stepIndex) => {
+    const errs = getStepErrors(stepIndex)
     setErrors(errs)
     if (Object.keys(errs).length > 0) {
-      // Scroll to first invalid input
-      const firstKey = Object.keys(errs)[0]
-      const element = document.querySelector(`[name="${firstKey}"]`) || document.querySelector('.has-error')
-      if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      }
+      triggerShake()
+      focusFirstError(errs)
       return false
     }
     return true
   }
 
   const nextStep = () => {
-    if (validateStep(currentStep)) {
-      const next = Math.min(currentStep + 1, STEPS.length - 1)
-      setCurrentStep(next)
-      setMaxStepReached(prev => Math.max(prev, next))
-      scrollToWizard()
+    if (isTransitioningRef.current) return
+    if (!validateStep(currentStep)) return
+    const reviewIdx = STEPS.length - 1
+    if (returnToReview) {
+      transitionToStep(reviewIdx, { direction: 'forward', returnToReview: false })
+      return
     }
+    transitionToStep(currentStep + 1, { direction: 'forward' })
   }
 
   const prevStep = () => {
-    setCurrentStep(prev => Math.max(prev - 1, 0))
-    scrollToWizard()
+    if (isTransitioningRef.current) return
+    setErrors({})
+    transitionToStep(currentStep - 1, { direction: 'backward', returnToReview: false })
   }
 
-  const jumpToStep = (index) => {
-    if (index <= maxStepReached) {
-      setCurrentStep(index)
-      scrollToWizard()
-    }
+  const jumpToStep = (index, fromReview = false) => {
+    if (isTransitioningRef.current) return
+    if (!fromReview && index > maxStepReached) return
+    setErrors({})
+    transitionToStep(index, {
+      direction: index >= currentStep ? 'forward' : 'backward',
+      returnToReview: fromReview ? true : false
+    })
   }
 
-  const scrollToWizard = () => {
-    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
-    wizardRef.current?.scrollIntoView({ behavior, block: 'start' })
+  // Funding single-choice card click with brief visual confirmation + auto-advance
+  const handleFundingSelect = (value) => {
+    cancelPendingTimers()
+    handleFieldSelect('funding_source', value)
+    autoAdvanceTimerRef.current = setTimeout(() => {
+      autoAdvanceTimerRef.current = null
+      const reviewIdx = STEPS.length - 1
+      if (returnToReview) {
+        transitionToStep(reviewIdx, { direction: 'forward', returnToReview: false })
+      } else {
+        transitionToStep(currentStep + 1, { direction: 'forward' })
+      }
+    }, AUTO_ADVANCE_MS)
   }
+
+  // Press Enter in single-line text inputs to advance cleanly
+  const handleStepKeyDown = (e) => {
+    if (e.key !== 'Enter') return
+    const tag = e.target.tagName
+    if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A' || tag === 'SELECT') return
+    if (e.target.type === 'file' || e.target.type === 'checkbox') return
+    if (currentStep === STEPS.length - 1) return
+
+    e.preventDefault()
+    if (currentStep === 0 && isIntakeStepDisabled()) return
+    nextStep()
+  }
+
+  const isIntakeStepDisabled = () => (
+    loadingIntakes || intakeError || intakes.length === 0 ||
+    (Boolean(formData.intake_id) && (
+      loadingProgrammes || programmesError || programmes.length === 0 ||
+      loadingCampuses || campusesError || campuses.length === 0
+    ))
+  )
+
+  const missingDocuments = !files.passport_photo || files.academic_docs.length === 0
 
   // Submit Application
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submitting) return
+
+    // Defensive check across all steps (e.g., after restoring a draft without files)
+    for (let i = 0; i < STEPS.length - 1; i++) {
+      const stepErrs = getStepErrors(i)
+      if (Object.keys(stepErrs).length > 0) {
+        setErrors(stepErrs)
+        setSubmitError(
+          i === STEP_INDEX_BY_ID.documents
+            ? 'Please attach your required documents before submitting.'
+            : `Please complete "${STEPS[i].title}" before submitting.`
+        )
+        transitionToStep(i, { direction: 'backward', returnToReview: true })
+        return
+      }
+    }
+
     setSubmitting(true)
     setSubmitError(null)
 
     const form = new FormData()
-
     Object.keys(formData).forEach(key => {
       if (key === 'academic_history') {
         const cleaned = formData.academic_history.filter(h => h.institution || h.qualification)
@@ -466,8 +754,8 @@ export default function Apply() {
         const formattedChoices = formData.choices
           .filter(c => c.programme_intake_id && c.campus_id)
           .map((c, i) => ({
-            programme_intake_id: parseInt(c.programme_intake_id),
-            campus_id: parseInt(c.campus_id),
+            programme_intake_id: parseInt(c.programme_intake_id, 10),
+            campus_id: parseInt(c.campus_id, 10),
             preference_order: i + 1
           }))
         form.append(key, JSON.stringify(formattedChoices))
@@ -476,15 +764,9 @@ export default function Apply() {
       }
     })
 
-    if (files.passport_photo) {
-      form.append('passport_photo', files.passport_photo)
-    }
-    files.national_id.forEach(file => {
-      form.append('national_id', file)
-    })
-    files.academic_docs.forEach(file => {
-      form.append('academic_docs', file)
-    })
+    if (files.passport_photo) form.append('passport_photo', files.passport_photo)
+    files.national_id.forEach(file => form.append('national_id', file))
+    files.academic_docs.forEach(file => form.append('academic_docs', file))
 
     try {
       const res = await axios.post(`${import.meta.env.VITE_API_URL}/applications`, form, {
@@ -495,7 +777,6 @@ export default function Apply() {
         setSuccessData(res.data.data)
         localStorage.removeItem(DRAFT_KEY)
 
-        // Seamless one-click login session establishment
         if (res.data.data.token) {
           localStorage.setItem('studentToken', res.data.data.token)
         }
@@ -503,19 +784,23 @@ export default function Apply() {
           localStorage.setItem('studentUser', JSON.stringify(res.data.data.student))
         }
       } else {
-        setSubmitError(res.data?.message || 'We could not confirm your application. Please review your details and try again.')
+        setSubmitError(res.data?.message || 'Could not confirm submission. Please try again.')
       }
     } catch (err) {
-      setSubmitError(err.response?.data?.message || 'Failed to submit application. Please review your entries and try again.')
+      setSubmitError(err.response?.data?.message || 'Submission failed. Check your entries and try again.')
     } finally {
       setSubmitting(false)
     }
   }
 
   const handleCopy = (text) => {
+    if (!navigator.clipboard?.writeText) return
     navigator.clipboard.writeText(text)
-    setCopyFeedback(true)
-    setTimeout(() => setCopyFeedback(false), 2000)
+      .then(() => {
+        setCopyFeedback(true)
+        setTimeout(() => setCopyFeedback(false), 2000)
+      })
+      .catch(() => {})
   }
 
   const handleDownloadApplicationSlip = async () => {
@@ -537,11 +822,41 @@ export default function Apply() {
       link.remove()
       window.URL.revokeObjectURL(url)
     } catch {
-      setSlipError('The application slip could not be downloaded. A copy was sent to your email.')
+      setSlipError('Download failed. A copy was sent to your email.')
     } finally {
       setDownloadingSlip(false)
     }
   }
+
+  // Shared step footer buttons
+  const renderActions = ({ hideBack = false, nextLabel = 'Continue', disabled = false } = {}) => (
+    <div className="step-actions">
+      {hideBack ? <div /> : (
+        <button type="button" className="button button-outline" onClick={prevStep}>
+          <ArrowLeft size={16} /> Back
+        </button>
+      )}
+      <button
+        type="button"
+        className="button button-primary"
+        onClick={nextStep}
+        disabled={disabled}
+      >
+        <span>{returnToReview ? 'Save & Return to Review' : nextLabel}</span>
+        {returnToReview ? <Check size={16} /> : <ArrowRight size={16} />}
+      </button>
+    </div>
+  )
+
+  const renderStepHeading = (title) => (
+    <div className="step-heading">
+      <div className="step-heading-meta">
+        <span>Step {currentStep + 1} of {STEPS.length}</span>
+        {returnToReview && <span className="editing-review-pill">Editing</span>}
+      </div>
+      <h2 ref={headingRef} tabIndex={-1} className="step-title-focus">{title}</h2>
+    </div>
+  )
 
   // -------------------------------------------------------------
   // SUCCESS SCREEN
@@ -549,22 +864,22 @@ export default function Apply() {
   if (successData) {
     return (
       <div className="scope-apply apply-page success-container">
-        <div className="success-card fade-in-section is-visible">
+        <div className="success-card fade-in-item">
           <div className="success-icon-badge">
             <Check size={42} strokeWidth={3} />
           </div>
 
           <div className="success-celebration-pill">
-            <Sparkles size={16} /> Official Submission Confirmed
+            <Sparkles size={16} /> Submission Confirmed
           </div>
 
           <h1 className="success-title">Application Submitted!</h1>
           <p className="success-subtitle">
-            Welcome to Multitech Business School, <strong>{successData.applicant_name}</strong>. Your formal application has been registered with the Academic Registrar.
+            Welcome, <strong>{successData.applicant_name}</strong>. Your application is now registered with the Academic Registrar.
           </p>
 
           <div className="ref-card">
-            <div className="ref-label">Your Application Reference Number</div>
+            <div className="ref-label">Application Reference</div>
             <div className="ref-value-row">
               <span className="ref-code">{successData.reference_number}</span>
               <button
@@ -577,19 +892,16 @@ export default function Apply() {
                 <span aria-live="polite">{copyFeedback ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
-            <div className="ref-hint">
-              Save this reference number for all future inquiries and payment confirmation.
-            </div>
+            <div className="ref-hint">Use this reference for payment and inquiries.</div>
           </div>
 
-          {/* Quick Action Buttons */}
           <div className="success-action-buttons">
             <button
               type="button"
               onClick={() => navigate('/student/dashboard')}
               className="button button-primary button-lg"
             >
-              <span>Go to Your Applicant Portal</span>
+              <span>Open Applicant Portal</span>
               <ArrowRight size={18} aria-hidden="true" />
             </button>
 
@@ -600,20 +912,16 @@ export default function Apply() {
               className="button button-outline button-lg"
             >
               <Download size={18} aria-hidden="true" />
-              <span>{downloadingSlip ? 'Downloading...' : 'Download Application Slip (PDF)'}</span>
+              <span>{downloadingSlip ? 'Downloading...' : 'Download Slip (PDF)'}</span>
             </button>
           </div>
           {slipError && <p className="slip-download-error" role="status">{slipError}</p>}
 
-          {/* Credentials Box */}
           <div className="credentials-box">
-            <h4>Application Portal Credentials</h4>
-            <p className="text-sm text-muted">
-              An applicant account has been provisioned so you can track admission progress, check clearance, and accept your offer:
-            </p>
+            <h4>Portal Login</h4>
             <div className="credentials-grid">
               <div className="cred-item">
-                <span className="cred-label">Login Email</span>
+                <span className="cred-label">Email</span>
                 <strong className="cred-val">{successData.credentials.email}</strong>
               </div>
               <div className="cred-item">
@@ -622,28 +930,24 @@ export default function Apply() {
               </div>
             </div>
             <p className="cred-note">
-              A formal acknowledgement email with your PDF summary has been dispatched to <strong>{successData.credentials.email}</strong>.
+              Acknowledgement sent to <strong>{successData.credentials.email}</strong>.
             </p>
           </div>
 
-          {/* Next Steps Card */}
           <div className="next-steps-card">
-            <h4>Next Steps: Application Fee Payment</h4>
-            <p>
-              Your application is currently pending payment verification. You may pay via <strong>MTN Mobile Money</strong>, <strong>Airtel Money</strong>, or at any <strong>Stanbic Bank</strong> or <strong>Centenary Bank</strong> branch.
-            </p>
+            <h4>Next Steps</h4>
             <div className="steps-list">
               <div className="step-point">
                 <span className="step-num">1</span>
-                <span>Complete application fee payment referencing <strong>{successData.reference_number}</strong>.</span>
+                <span>Pay the application fee via MTN MoMo, Airtel Money, Stanbic, or Centenary Bank using <strong>{successData.reference_number}</strong>.</span>
               </div>
               <div className="step-point">
                 <span className="step-num">2</span>
-                <span>The Admissions Board reviews your submitted certificates and programme preferences.</span>
+                <span>Admissions reviews your documents and programme choices.</span>
               </div>
               <div className="step-point">
                 <span className="step-num">3</span>
-                <span>Upon approval, your Admission Letter is issued and accessible directly on your portal.</span>
+                <span>Once approved, download your Admission Letter from the portal.</span>
               </div>
             </div>
           </div>
@@ -656,30 +960,24 @@ export default function Apply() {
   // STEP RENDERERS
   // -------------------------------------------------------------
   const renderStep = () => {
-    switch (currentStep) {
-      // Step 0: Intake & Programme Choices
-      case 0:
+    switch (STEPS[currentStep].id) {
+      case 'intake':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Select Intake &amp; Programme Choices</h2>
-              <p className="step-desc">
-                Choose your intake session and rank up to three (3) programme choices in order of preference.
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Intake & Programme Choices')}
 
             <div className="form-group">
               <label htmlFor="intake_id">Intake Session *</label>
               {loadingIntakes ? (
-                <div className="field-loading" role="status">Loading active intakes...</div>
+                <div className="field-loading" role="status">Loading intakes...</div>
               ) : intakeError ? (
                 <div className="field-message is-error" role="alert">
-                  <span>We couldn’t load active intakes. Please try again.</span>
+                  <span>Couldn’t load active intakes.</span>
                   <button type="button" onClick={() => refetchIntakes()}>Retry</button>
                 </div>
               ) : intakes.length === 0 ? (
                 <div className="field-message" role="status">
-                  <span>No active intakes are available right now. Please contact Admissions for guidance.</span>
+                  <span>No active intakes right now.</span>
                   <a href="/contact">Contact Admissions</a>
                 </div>
               ) : (
@@ -698,13 +996,13 @@ export default function Apply() {
                   }}
                   className={`form-control ${errors.intake_id ? 'has-error' : ''}`}
                 >
-                  <option value="">-- Select an Intake --</option>
+                  <option value="">Select an intake</option>
                   {intakes.map(i => {
                     const hasIntlFee = i.international_fee && Number(i.international_fee) > 0
                     return (
                       <option key={i.id} value={i.id}>
-                        {i.name} — Local: UGX {Number(i.application_fee).toLocaleString()}
-                        {hasIntlFee ? ` | Intl: $${Number(i.international_fee).toLocaleString()} USD` : ''}
+                        {i.name} — UGX {Number(i.application_fee).toLocaleString()}
+                        {hasIntlFee ? ` | Intl $${Number(i.international_fee).toLocaleString()}` : ''}
                       </option>
                     )
                   })}
@@ -716,33 +1014,33 @@ export default function Apply() {
             {formData.intake_id && (
               <div className="choices-section">
                 <div className="choices-header">
-                  <h3>Ranked Programme Preferences</h3>
-                  <span className="choices-badge">Max 3 Choices</span>
+                  <h3>Programme Preferences</h3>
+                  <span className="choices-badge">Up to 3</span>
                 </div>
 
                 {loadingCampuses ? (
-                  <div className="field-loading" role="status">Loading campus choices...</div>
+                  <div className="field-loading" role="status">Loading campuses...</div>
                 ) : campusesError ? (
                   <div className="field-message is-error" role="alert">
-                    <span>We couldn’t load campuses for programme selection.</span>
+                    <span>Couldn’t load campuses.</span>
                     <button type="button" onClick={() => refetchCampuses()}>Retry</button>
                   </div>
                 ) : campuses.length === 0 ? (
                   <div className="field-message" role="status">
-                    <span>No active campuses are available for programme selection right now.</span>
+                    <span>No active campuses available.</span>
                   </div>
                 ) : null}
 
                 {loadingProgrammes ? (
-                  <div className="field-loading" role="status">Loading programmes for this intake...</div>
+                  <div className="field-loading" role="status">Loading programmes...</div>
                 ) : programmesError ? (
                   <div className="field-message is-error" role="alert">
-                    <span>We couldn’t load programmes for this intake.</span>
+                    <span>Couldn’t load programmes.</span>
                     <button type="button" onClick={() => refetchProgrammes()}>Retry</button>
                   </div>
                 ) : programmes.length === 0 ? (
                   <div className="field-message" role="status">
-                    <span>No programmes are currently available for this intake. Try another intake or contact Admissions.</span>
+                    <span>No programmes available for this intake.</span>
                   </div>
                 ) : formData.choices.map((choice, index) => {
                   const selectedProg = programmes.find(
@@ -754,7 +1052,7 @@ export default function Apply() {
                     <div key={index} className="choice-card">
                       <div className="choice-header">
                         <span className="choice-rank-badge">
-                          {index === 0 ? '1st Choice (Primary) *' : index === 1 ? '2nd Choice (Alternative)' : '3rd Choice (Alternative)'}
+                          {index === 0 ? '1st Choice *' : index === 1 ? '2nd Choice' : '3rd Choice'}
                         </span>
                         {index > 0 && (
                           <button
@@ -776,10 +1074,9 @@ export default function Apply() {
                             value={choice.programme_intake_id}
                             onChange={(e) => handleChoiceChange(index, 'programme_intake_id', e.target.value)}
                             aria-invalid={Boolean(errors[`choice_${index}_programme_intake_id`])}
-                            aria-describedby={errors[`choice_${index}_programme_intake_id`] ? `choice-${index}-programme-error` : undefined}
                             className={`form-control ${errors[`choice_${index}_programme_intake_id`] ? 'has-error' : ''}`}
                           >
-                            <option value="">-- Select Programme --</option>
+                            <option value="">Select programme</option>
                             {programmes.map(p => (
                               <option key={p.id} value={p.programme_intake_id}>
                                 {p.name} ({p.level})
@@ -787,7 +1084,7 @@ export default function Apply() {
                             ))}
                           </select>
                           {errors[`choice_${index}_programme_intake_id`] && (
-                            <span className="field-error" id={`choice-${index}-programme-error`}>{errors[`choice_${index}_programme_intake_id`]}</span>
+                            <span className="field-error">{errors[`choice_${index}_programme_intake_id`]}</span>
                           )}
                         </div>
 
@@ -800,10 +1097,9 @@ export default function Apply() {
                             onChange={(e) => handleChoiceChange(index, 'campus_id', e.target.value)}
                             disabled={!choice.programme_intake_id}
                             aria-invalid={Boolean(errors[`choice_${index}_campus_id`])}
-                            aria-describedby={errors[`choice_${index}_campus_id`] ? `choice-${index}-campus-error` : undefined}
                             className={`form-control ${errors[`choice_${index}_campus_id`] ? 'has-error' : ''}`}
                           >
-                            <option value="">-- Select Campus --</option>
+                            <option value="">Select campus</option>
                             {campuses
                               .filter(c => availableCampuses.includes(c.id))
                               .map(c => (
@@ -811,14 +1107,14 @@ export default function Apply() {
                               ))}
                           </select>
                           {errors[`choice_${index}_campus_id`] && (
-                            <span className="field-error" id={`choice-${index}-campus-error`}>{errors[`choice_${index}_campus_id`]}</span>
+                            <span className="field-error">{errors[`choice_${index}_campus_id`]}</span>
                           )}
                         </div>
                       </div>
 
                       {choice.programme_intake_id && availableCampuses.length === 0 && (
                         <p className="choice-warning">
-                          <AlertCircle size={14} /> This programme is not currently assigned to any active campus.
+                          <AlertCircle size={14} /> No active campus assigned to this programme.
                         </p>
                       )}
                     </div>
@@ -831,43 +1127,24 @@ export default function Apply() {
                     onClick={addChoice}
                     className="button button-secondary button-sm mt-3"
                   >
-                    + Add Another Programme Choice
+                    + Add Choice
                   </button>
                 )}
               </div>
             )}
 
-            <div className="step-actions">
-              <div></div>
-              <button
-                type="button"
-                className="button button-primary"
-                onClick={nextStep}
-                disabled={
-                  loadingIntakes || intakeError || intakes.length === 0 ||
-                  (Boolean(formData.intake_id) && (
-                    loadingProgrammes || programmesError || programmes.length === 0 ||
-                    loadingCampuses || campusesError || campuses.length === 0
-                  ))
-                }
-              >
-                <span>Next: Personal Details</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions({
+              hideBack: true,
+              nextLabel: 'Continue',
+              disabled: isIntakeStepDisabled()
+            })}
+          </>
         )
 
-      // Step 1: Personal Details
-      case 1:
+      case 'identity':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Personal Information</h2>
-              <p className="step-desc">
-                Please enter your legal names and identity details exactly as they appear on your academic certificates.
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Your Identity')}
 
             <div className="form-row">
               <div className="form-group">
@@ -878,14 +1155,15 @@ export default function Apply() {
                   name="first_name"
                   value={formData.first_name}
                   onChange={handleInputChange}
-                  placeholder="e.g. John"
+                  autoComplete="given-name"
+                  placeholder="John"
                   aria-required="true"
                   aria-invalid={Boolean(errors.first_name)}
-                  aria-describedby={errors.first_name ? 'first-name-error' : undefined}
                   className={`form-control ${errors.first_name ? 'has-error' : ''}`}
                 />
-                {errors.first_name && <span className="field-error" id="first-name-error">{errors.first_name}</span>}
+                {errors.first_name && <span className="field-error">{errors.first_name}</span>}
               </div>
+
               <div className="form-group">
                 <label htmlFor="middle_name">Middle Name</label>
                 <input
@@ -894,64 +1172,74 @@ export default function Apply() {
                   name="middle_name"
                   value={formData.middle_name}
                   onChange={handleInputChange}
-                  placeholder="e.g. Baptist"
+                  autoComplete="additional-name"
+                  placeholder="Optional"
                   className="form-control"
                 />
               </div>
+
               <div className="form-group">
-                <label htmlFor="last_name">Last / Surname *</label>
+                <label htmlFor="last_name">Last Name *</label>
                 <input
                   type="text"
                   id="last_name"
                   name="last_name"
                   value={formData.last_name}
                   onChange={handleInputChange}
-                  placeholder="e.g. Okello"
+                  autoComplete="family-name"
+                  placeholder="Okello"
                   aria-required="true"
                   aria-invalid={Boolean(errors.last_name)}
-                  aria-describedby={errors.last_name ? 'last-name-error' : undefined}
                   className={`form-control ${errors.last_name ? 'has-error' : ''}`}
                 />
-                {errors.last_name && <span className="field-error" id="last-name-error">{errors.last_name}</span>}
+                {errors.last_name && <span className="field-error">{errors.last_name}</span>}
               </div>
             </div>
 
-            <div className="form-row">
-              <div className="form-group">
-                <label htmlFor="gender">Gender *</label>
-                <select
-                  id="gender"
-                  name="gender"
-                  value={formData.gender}
-                  onChange={handleInputChange}
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.gender)}
-                  aria-describedby={errors.gender ? 'gender-error' : undefined}
-                  className={`form-control ${errors.gender ? 'has-error' : ''}`}
-                >
-                  <option value="">-- Select Gender --</option>
-                  <option value="Male">Male</option>
-                  <option value="Female">Female</option>
-                  <option value="Other">Other</option>
-                </select>
-                {errors.gender && <span className="field-error" id="gender-error">{errors.gender}</span>}
+            <div className="form-group">
+              <span className="field-group-label" id="gender-label">Gender *</span>
+              <div
+                className={`pill-choice-group ${errors.gender ? 'has-error' : ''}`}
+                role="radiogroup"
+                aria-labelledby="gender-label"
+                name="gender"
+              >
+                {GENDER_OPTIONS.map(option => {
+                  const selected = formData.gender === option
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => handleFieldSelect('gender', option)}
+                      className={`pill-choice ${selected ? 'selected' : ''}`}
+                    >
+                      {selected && <Check size={15} strokeWidth={2.5} aria-hidden="true" />}
+                      <span>{option}</span>
+                    </button>
+                  )
+                })}
               </div>
+              {errors.gender && <span className="field-error">{errors.gender}</span>}
+            </div>
 
+            <div className="form-row">
               <div className="form-group">
                 <label htmlFor="date_of_birth">Date of Birth *</label>
                 <input
                   type="date"
                   id="date_of_birth"
                   name="date_of_birth"
-                  max="2012-12-31"
+                  max={getMaxDob()}
+                  autoComplete="bday"
                   value={formData.date_of_birth}
                   onChange={handleInputChange}
                   aria-required="true"
                   aria-invalid={Boolean(errors.date_of_birth)}
-                  aria-describedby={errors.date_of_birth ? 'dob-error' : undefined}
                   className={`form-control ${errors.date_of_birth ? 'has-error' : ''}`}
                 />
-                {errors.date_of_birth && <span className="field-error" id="dob-error">{errors.date_of_birth}</span>}
+                {errors.date_of_birth && <span className="field-error">{errors.date_of_birth}</span>}
               </div>
 
               <div className="form-group">
@@ -963,14 +1251,22 @@ export default function Apply() {
                   onChange={handleInputChange}
                   className="form-control"
                 >
-                  <option value="">-- Select --</option>
-                  <option value="Single">Single</option>
-                  <option value="Married">Married</option>
-                  <option value="Divorced">Divorced</option>
-                  <option value="Widowed">Widowed</option>
+                  <option value="">Optional</option>
+                  {MARITAL_OPTIONS.map(m => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
                 </select>
               </div>
             </div>
+
+            {renderActions()}
+          </>
+        )
+
+      case 'background':
+        return (
+          <>
+            {renderStepHeading('Background & ID')}
 
             <div className="form-row">
               <div className="form-group">
@@ -981,13 +1277,12 @@ export default function Apply() {
                   name="nationality"
                   value={formData.nationality}
                   onChange={handleInputChange}
-                  placeholder="e.g. Ugandan, Kenyan, South Sudanese"
+                  placeholder="Ugandan"
                   aria-required="true"
                   aria-invalid={Boolean(errors.nationality)}
-                  aria-describedby={errors.nationality ? 'nationality-error' : undefined}
                   className={`form-control ${errors.nationality ? 'has-error' : ''}`}
                 />
-                {errors.nationality && <span className="field-error" id="nationality-error">{errors.nationality}</span>}
+                {errors.nationality && <span className="field-error">{errors.nationality}</span>}
               </div>
 
               <div className="form-group">
@@ -998,15 +1293,17 @@ export default function Apply() {
                   name="country_of_residence"
                   value={formData.country_of_residence}
                   onChange={handleInputChange}
-                  placeholder="e.g. Uganda"
+                  autoComplete="country-name"
+                  placeholder="Uganda"
                   aria-required="true"
                   aria-invalid={Boolean(errors.country_of_residence)}
-                  aria-describedby={errors.country_of_residence ? 'residence-error' : undefined}
                   className={`form-control ${errors.country_of_residence ? 'has-error' : ''}`}
                 />
-                {errors.country_of_residence && <span className="field-error" id="residence-error">{errors.country_of_residence}</span>}
+                {errors.country_of_residence && <span className="field-error">{errors.country_of_residence}</span>}
               </div>
+            </div>
 
+            <div className="form-row">
               <div className="form-group">
                 <label htmlFor="id_number">National ID (NIN) / Passport No.</label>
                 <input
@@ -1015,22 +1312,20 @@ export default function Apply() {
                   name="id_number"
                   value={formData.id_number}
                   onChange={handleInputChange}
-                  placeholder="e.g. CM12345678ABCD"
+                  placeholder="Optional"
                   className="form-control"
                 />
               </div>
-            </div>
 
-            <div className="form-row">
               <div className="form-group">
-                <label htmlFor="religion">Religious Affiliation (Optional)</label>
+                <label htmlFor="religion">Religion</label>
                 <input
                   type="text"
                   id="religion"
                   name="religion"
                   value={formData.religion}
                   onChange={handleInputChange}
-                  placeholder="e.g. Christian, Muslim, etc."
+                  placeholder="Optional"
                   className="form-control"
                 />
               </div>
@@ -1044,18 +1339,18 @@ export default function Apply() {
                   checked={formData.disability_disclosed}
                   onChange={handleInputChange}
                 />
-                <span>Do you have any disability or special accommodation needs you would like to disclose?</span>
+                <span>Need disability or special accommodation support?</span>
               </label>
 
               {formData.disability_disclosed && (
                 <div className="disability-details-input fade-in-item">
-                  <label className="text-xs" htmlFor="disability_details">Accommodation details:</label>
+                  <label className="text-xs" htmlFor="disability_details">Details</label>
                   <textarea
                     id="disability_details"
                     name="disability_details"
                     value={formData.disability_details}
                     onChange={handleInputChange}
-                    placeholder="Please specify any mobility, visual, auditory, or academic accommodation needs..."
+                    placeholder="Specify accommodation needs"
                     className="form-control"
                     rows="3"
                   />
@@ -1063,28 +1358,14 @@ export default function Apply() {
               )}
             </div>
 
-            <div className="step-actions">
-              <button type="button" className="button button-outline" onClick={prevStep}>
-                <ArrowLeft size={16} /> Back
-              </button>
-              <button type="button" className="button button-primary" onClick={nextStep}>
-                <span>Next: Contact Details</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions()}
+          </>
         )
 
-      // Step 2: Contact & Location
-      case 2:
+      case 'contact':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Contact Information &amp; Location</h2>
-              <p className="step-desc">
-                We will use this email and phone number to send your admission status, fee schedules, and student account details.
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Contact & Location')}
 
             <div className="form-row">
               <div className="form-group">
@@ -1099,17 +1380,17 @@ export default function Apply() {
                     onChange={handleInputChange}
                     placeholder="name@example.com"
                     autoComplete="email"
+                    inputMode="email"
                     aria-required="true"
                     aria-invalid={Boolean(errors.email)}
-                    aria-describedby={errors.email ? 'email-error' : undefined}
                     className={`form-control has-icon ${errors.email ? 'has-error' : ''}`}
                   />
                 </div>
-                {errors.email && <span className="field-error" id="email-error">{errors.email}</span>}
+                {errors.email && <span className="field-error">{errors.email}</span>}
               </div>
 
               <div className="form-group">
-                <label htmlFor="phone">Active Telephone Number *</label>
+                <label htmlFor="phone">Phone Number *</label>
                 <div className="input-icon-wrapper">
                   <Phone size={16} className="input-icon" />
                   <input
@@ -1118,27 +1399,28 @@ export default function Apply() {
                     name="phone"
                     value={formData.phone}
                     onChange={handleInputChange}
-                    placeholder="e.g. +256 700 000 000"
+                    placeholder="+256 700 000 000"
                     autoComplete="tel"
+                    inputMode="tel"
                     aria-required="true"
                     aria-invalid={Boolean(errors.phone)}
-                    aria-describedby={errors.phone ? 'phone-error' : undefined}
                     className={`form-control has-icon ${errors.phone ? 'has-error' : ''}`}
                   />
                 </div>
-                {errors.phone && <span className="field-error" id="phone-error">{errors.phone}</span>}
+                {errors.phone && <span className="field-error">{errors.phone}</span>}
               </div>
             </div>
 
             <div className="form-group">
-              <label htmlFor="address">Residential Physical Address</label>
+              <label htmlFor="address">Address</label>
               <input
                 type="text"
                 id="address"
                 name="address"
                 value={formData.address}
                 onChange={handleInputChange}
-                placeholder="e.g. Plot 14, Kyadondo Road, Nakasero"
+                autoComplete="street-address"
+                placeholder="Optional"
                 className="form-control"
               />
             </div>
@@ -1152,64 +1434,50 @@ export default function Apply() {
                   name="town"
                   value={formData.town}
                   onChange={handleInputChange}
-                  placeholder="e.g. Kampala"
+                  autoComplete="address-level2"
+                  placeholder="Kampala"
                   className="form-control"
                 />
               </div>
 
               <div className="form-group">
-                <label htmlFor="county">District / County / State</label>
+                <label htmlFor="county">District / County</label>
                 <input
                   type="text"
                   id="county"
                   name="county"
                   value={formData.county}
                   onChange={handleInputChange}
-                  placeholder="e.g. Wakiso / Central Region"
+                  placeholder="Wakiso"
                   className="form-control"
                 />
               </div>
             </div>
 
-            <div className="step-actions">
-              <button type="button" className="button button-outline" onClick={prevStep}>
-                <ArrowLeft size={16} /> Back
-              </button>
-              <button type="button" className="button button-primary" onClick={nextStep}>
-                <span>Next: Next of Kin</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions()}
+          </>
         )
 
-      // Step 3: Next of Kin
-      case 3:
+      case 'kin':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Next of Kin / Emergency Contact</h2>
-              <p className="step-desc">
-                Provide details for a parent, legal guardian, or spouse who can be contacted in case of emergency.
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Next of Kin')}
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="kin_name">Full Legal Name *</label>
+                <label htmlFor="kin_name">Full Name *</label>
                 <input
                   type="text"
                   id="kin_name"
                   name="kin_name"
                   value={formData.kin_name}
                   onChange={handleInputChange}
-                  placeholder="e.g. Sarah Namubiru"
+                  placeholder="Sarah Namubiru"
                   aria-required="true"
                   aria-invalid={Boolean(errors.kin_name)}
-                  aria-describedby={errors.kin_name ? 'kin-name-error' : undefined}
                   className={`form-control ${errors.kin_name ? 'has-error' : ''}`}
                 />
-                {errors.kin_name && <span className="field-error" id="kin-name-error">{errors.kin_name}</span>}
+                {errors.kin_name && <span className="field-error">{errors.kin_name}</span>}
               </div>
 
               <div className="form-group">
@@ -1220,19 +1488,18 @@ export default function Apply() {
                   name="kin_relationship"
                   value={formData.kin_relationship}
                   onChange={handleInputChange}
-                  placeholder="e.g. Mother, Father, Guardian, Spouse"
+                  placeholder="Parent, Guardian, Spouse"
                   aria-required="true"
                   aria-invalid={Boolean(errors.kin_relationship)}
-                  aria-describedby={errors.kin_relationship ? 'kin-relationship-error' : undefined}
                   className={`form-control ${errors.kin_relationship ? 'has-error' : ''}`}
                 />
-                {errors.kin_relationship && <span className="field-error" id="kin-relationship-error">{errors.kin_relationship}</span>}
+                {errors.kin_relationship && <span className="field-error">{errors.kin_relationship}</span>}
               </div>
             </div>
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="kin_phone">Telephone Number *</label>
+                <label htmlFor="kin_phone">Phone Number *</label>
                 <div className="input-icon-wrapper">
                   <Phone size={16} className="input-icon" />
                   <input
@@ -1241,19 +1508,18 @@ export default function Apply() {
                     name="kin_phone"
                     value={formData.kin_phone}
                     onChange={handleInputChange}
-                    placeholder="e.g. +256 772 000 000"
-                    autoComplete="tel"
+                    placeholder="+256 772 000 000"
+                    inputMode="tel"
                     aria-required="true"
                     aria-invalid={Boolean(errors.kin_phone)}
-                    aria-describedby={errors.kin_phone ? 'kin-phone-error' : undefined}
                     className={`form-control has-icon ${errors.kin_phone ? 'has-error' : ''}`}
                   />
                 </div>
-                {errors.kin_phone && <span className="field-error" id="kin-phone-error">{errors.kin_phone}</span>}
+                {errors.kin_phone && <span className="field-error">{errors.kin_phone}</span>}
               </div>
 
               <div className="form-group">
-                <label htmlFor="kin_email">Email Address (Optional)</label>
+                <label htmlFor="kin_email">Email</label>
                 <div className="input-icon-wrapper">
                   <Mail size={16} className="input-icon" />
                   <input
@@ -1262,85 +1528,74 @@ export default function Apply() {
                     name="kin_email"
                     value={formData.kin_email}
                     onChange={handleInputChange}
-                    placeholder="kin@example.com"
-                    className="form-control has-icon"
+                    inputMode="email"
+                    placeholder="Optional"
+                    aria-invalid={Boolean(errors.kin_email)}
+                    className={`form-control has-icon ${errors.kin_email ? 'has-error' : ''}`}
                   />
                 </div>
+                {errors.kin_email && <span className="field-error">{errors.kin_email}</span>}
               </div>
             </div>
 
             <div className="form-group">
-              <label htmlFor="kin_address">Physical Address (Optional)</label>
+              <label htmlFor="kin_address">Address</label>
               <input
                 type="text"
                 id="kin_address"
                 name="kin_address"
                 value={formData.kin_address}
                 onChange={handleInputChange}
-                placeholder="e.g. Entebbe, Uganda"
+                placeholder="Optional"
                 className="form-control"
               />
             </div>
 
-            <div className="step-actions">
-              <button type="button" className="button button-outline" onClick={prevStep}>
-                <ArrowLeft size={16} /> Back
-              </button>
-              <button type="button" className="button button-primary" onClick={nextStep}>
-                <span>Next: Academic History</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions()}
+          </>
         )
 
-      // Step 4: Academic Background
-      case 4:
+      case 'academic':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Academic Background</h2>
-              <p className="step-desc">
-                List your previous educational qualifications starting with the most recent (e.g. UACE, UCE, Diploma, or Degree).
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Academic History')}
 
             {formData.academic_history.map((edu, index) => (
               <div key={index} className="academic-row-card">
                 <div className="academic-row-header">
-                  <span className="academic-card-num">Record #{index + 1}</span>
+                  <span className="academic-card-num">Qualification {index + 1}</span>
                   {formData.academic_history.length > 1 && (
                     <button
                       type="button"
                       onClick={() => removeAcademicRow(index)}
                       className="btn-remove-academic"
                     >
-                      <Trash2 size={14} /> Remove Entry
+                      <Trash2 size={14} /> Remove
                     </button>
                   )}
                 </div>
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label htmlFor={`academic-${index}-institution`}>Institution / School Attended</label>
+                    <label htmlFor={`academic-${index}-institution`}>School / Institution</label>
                     <input
                       type="text"
                       id={`academic-${index}-institution`}
                       value={edu.institution}
                       onChange={(e) => updateAcademicRow(index, 'institution', e.target.value)}
-                      placeholder="e.g. Makerere College School"
+                      placeholder="Makerere College School"
                       className="form-control"
                     />
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor={`academic-${index}-qualification`}>Qualification Awarded</label>
+                    <label htmlFor={`academic-${index}-qualification`}>Qualification</label>
                     <input
                       type="text"
                       id={`academic-${index}-qualification`}
                       value={edu.qualification}
                       onChange={(e) => updateAcademicRow(index, 'qualification', e.target.value)}
-                      placeholder="e.g. Uganda Advanced Certificate of Education (UACE)"
+                      placeholder="UACE, UCE, Diploma, Degree"
                       className="form-control"
                     />
                   </div>
@@ -1348,25 +1603,26 @@ export default function Apply() {
 
                 <div className="form-row">
                   <div className="form-group">
-                    <label htmlFor={`academic-${index}-year`}>Year Completed</label>
+                    <label htmlFor={`academic-${index}-year`}>Year</label>
                     <input
                       type="number"
                       id={`academic-${index}-year`}
+                      inputMode="numeric"
                       value={edu.year_completed}
                       onChange={(e) => updateAcademicRow(index, 'year_completed', e.target.value)}
-                      placeholder="e.g. 2025"
+                      placeholder="2025"
                       className="form-control"
                     />
                   </div>
 
                   <div className="form-group">
-                    <label htmlFor={`academic-${index}-grade`}>Grade / Division / Classification</label>
+                    <label htmlFor={`academic-${index}-grade`}>Grade / Division</label>
                     <input
                       type="text"
                       id={`academic-${index}-grade`}
                       value={edu.grade}
                       onChange={(e) => updateAcademicRow(index, 'grade', e.target.value)}
-                      placeholder="e.g. 18 Points / Division 1"
+                      placeholder="18 Points / Div 1"
                       className="form-control"
                     />
                   </div>
@@ -1379,59 +1635,59 @@ export default function Apply() {
               onClick={addAcademicRow}
               className="button button-outline button-sm mb-4"
             >
-              + Add Another Qualification
+              + Add Qualification
             </button>
 
-            <div className="step-actions">
-              <button type="button" className="button button-outline" onClick={prevStep}>
-                <ArrowLeft size={16} /> Back
-              </button>
-              <button type="button" className="button button-primary" onClick={nextStep}>
-                <span>Next: Documents &amp; Funding</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions()}
+          </>
         )
 
-      // Step 5: Funding & Document Uploads
-      case 5:
+      case 'funding':
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Funding &amp; Document Uploads</h2>
-              <p className="step-desc">
-                Upload clear scanned copies or clear photos of your required verification documents. (Max 10MB per file).
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Tuition Funding')}
 
-            <div className="form-group">
-              <label htmlFor="funding_source">Primary Source of Tuition Funding *</label>
-              <select
-                id="funding_source"
-                name="funding_source"
-                value={formData.funding_source}
-                onChange={handleInputChange}
-                aria-required="true"
-                aria-invalid={Boolean(errors.funding_source)}
-                aria-describedby={errors.funding_source ? 'funding-source-error' : undefined}
-                className={`form-control ${errors.funding_source ? 'has-error' : ''}`}
-              >
-                <option value="">-- Select Source of Funding --</option>
-                <option value="Self">Self / Family Sponsorship</option>
-                <option value="Government Scholarship">Government Scholarship / Higher Education Loan</option>
-                <option value="Private Scholarship">Private Foundation Scholarship</option>
-                <option value="Corporate Sponsor">Corporate / Employer Sponsorship</option>
-                <option value="Other">Other</option>
-              </select>
-              {errors.funding_source && <span className="field-error" id="funding-source-error">{errors.funding_source}</span>}
+            <div
+              className={`option-card-grid ${errors.funding_source ? 'has-error' : ''}`}
+              role="radiogroup"
+              aria-label="Tuition funding source"
+              name="funding_source"
+            >
+              {FUNDING_OPTIONS.map(option => {
+                const selected = formData.funding_source === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => handleFundingSelect(option.value)}
+                    className={`option-card ${selected ? 'selected' : ''}`}
+                  >
+                    <span className="option-card-label">{option.label}</span>
+                    <span className="option-card-check" aria-hidden="true">
+                      {selected && <Check size={15} strokeWidth={3} />}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
+            {errors.funding_source && <span className="field-error">{errors.funding_source}</span>}
+
+            {renderActions()}
+          </>
+        )
+
+      case 'documents':
+        return (
+          <>
+            {renderStepHeading('Upload Documents')}
 
             <div className="documents-section">
               {/* Passport Photo */}
               <div className="upload-block">
                 <label className="upload-label" htmlFor="passport-photo-upload">
-                  <span>Passport Photograph (Recent, clear face, neutral background) *</span>
+                  <span>Passport Photo *</span>
                 </label>
 
                 {passportPreview ? (
@@ -1440,29 +1696,27 @@ export default function Apply() {
                     <div className="passport-preview-info">
                       <strong>{files.passport_photo?.name}</strong>
                       <span className="text-xs text-muted">
-                        ({(files.passport_photo?.size / 1024).toFixed(1)} KB)
+                        {(files.passport_photo?.size / 1024).toFixed(0)} KB
                       </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setPassportPreview(null)
-                          setFiles(p => ({ ...p, passport_photo: null }))
-                        }}
+                        onClick={clearPassportPhoto}
                         className="btn-replace-photo"
                       >
-                        Change Photo
+                        Replace
                       </button>
                     </div>
                   </div>
                 ) : (
                   <label
-                    className={`upload-dropzone ${errors.passport_photo ? 'has-error' : ''}`}
-                    onDragOver={(e) => e.preventDefault()}
+                    className={`upload-dropzone ${errors.passport_photo ? 'has-error' : ''} ${dragZone === 'passport' ? 'is-dragging' : ''}`}
+                    onDragOver={(e) => { e.preventDefault(); setDragZone('passport') }}
+                    onDragLeave={() => setDragZone(null)}
                     onDrop={handlePassportPhotoDrop}
                   >
-                    <UploadCloud size={32} className="dropzone-icon" />
-                    <span className="dropzone-text">Click to choose or drag &amp; drop passport photo</span>
-                    <span className="dropzone-hint">PNG, JPG, or WEBP up to 10MB</span>
+                    <UploadCloud size={28} className="dropzone-icon" />
+                    <span className="dropzone-text">Tap to upload passport photo</span>
+                    <span className="dropzone-hint">JPG, PNG, WEBP · max 10MB</span>
                     <input
                       type="file"
                       id="passport-photo-upload"
@@ -1475,65 +1729,26 @@ export default function Apply() {
                 {errors.passport_photo && <span className="field-error">{errors.passport_photo}</span>}
               </div>
 
-              {/* National ID / Passport */}
-              <div className="upload-block">
-                <label className="upload-label" htmlFor="national-id-upload">
-                  <span>National ID / Passport (Front &amp; Back)</span>
-                </label>
-                <label
-                  className="upload-dropzone dropzone-compact"
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => handleFileDrop(e, 'national_id')}
-                >
-                  <UploadCloud size={24} className="dropzone-icon" />
-                  <span className="dropzone-text">Upload National ID or Passport document(s)</span>
-                  <span className="dropzone-hint">PDF or Images up to 10MB</span>
-                  <input
-                    type="file"
-                    id="national-id-upload"
-                    multiple
-                    accept="image/*,.pdf"
-                    onChange={(e) => handleMultipleFiles(e, 'national_id')}
-                    className="hidden-file-input"
-                  />
-                </label>
-
-                {errors.national_id && <span className="field-error" role="alert">{errors.national_id}</span>}
-                {files.national_id.length > 0 && (
-                  <div className="file-chips-list">
-                    {files.national_id.map((f, i) => (
-                      <div key={i} className="file-chip">
-                        <FileText size={14} />
-                        <span className="file-chip-name">{f.name}</span>
-                        <span className="file-chip-size">({(f.size / 1024 / 1024).toFixed(2)} MB)</span>
-                        <button type="button" onClick={() => removeFile('national_id', i)} className="btn-chip-remove" aria-label={`Remove ${f.name}`}>
-                          &times;
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
               {/* Academic Documents */}
               <div className="upload-block">
                 <label className="upload-label" htmlFor="academic-docs-upload">
-                  <span>Academic Documents (UCE / UACE Passlips, Transcripts, Leaving Certificates) *</span>
+                  <span>Academic Certificates / Passlips *</span>
                 </label>
                 <label
-                  className={`upload-dropzone dropzone-compact ${errors.academic_docs ? 'has-error' : ''}`}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => handleFileDrop(e, 'academic_docs')}
+                  className={`upload-dropzone dropzone-compact ${errors.academic_docs ? 'has-error' : ''} ${dragZone === 'academic' ? 'is-dragging' : ''}`}
+                  onDragOver={(e) => { e.preventDefault(); setDragZone('academic') }}
+                  onDragLeave={() => setDragZone(null)}
+                  onDrop={(e) => handleFileDrop(e, 'academic_docs', MAX_ACADEMIC_FILES)}
                 >
-                  <UploadCloud size={24} className="dropzone-icon" />
-                  <span className="dropzone-text">Upload academic certificates and transcripts</span>
-                  <span className="dropzone-hint">PDF or Images up to 10MB each</span>
+                  <UploadCloud size={22} className="dropzone-icon" />
+                  <span className="dropzone-text">Tap to add certificates or transcripts</span>
+                  <span className="dropzone-hint">PDF or image · max 10 files, 10MB each</span>
                   <input
                     type="file"
                     id="academic-docs-upload"
                     multiple
                     accept="image/*,.pdf"
-                    onChange={(e) => handleMultipleFiles(e, 'academic_docs')}
+                    onChange={(e) => handleMultipleFiles(e, 'academic_docs', MAX_ACADEMIC_FILES)}
                     className="hidden-file-input"
                   />
                 </label>
@@ -1542,11 +1757,52 @@ export default function Apply() {
                 {files.academic_docs.length > 0 && (
                   <div className="file-chips-list">
                     {files.academic_docs.map((f, i) => (
-                      <div key={i} className="file-chip">
+                      <div key={`${f.name}-${i}`} className="file-chip">
                         <FileText size={14} />
                         <span className="file-chip-name">{f.name}</span>
-                        <span className="file-chip-size">({(f.size / 1024 / 1024).toFixed(2)} MB)</span>
+                        <span className="file-chip-size">{(f.size / 1024 / 1024).toFixed(1)} MB</span>
                         <button type="button" onClick={() => removeFile('academic_docs', i)} className="btn-chip-remove" aria-label={`Remove ${f.name}`}>
+                          &times;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* National ID / Passport */}
+              <div className="upload-block">
+                <label className="upload-label" htmlFor="national-id-upload">
+                  <span>National ID / Passport (Optional)</span>
+                </label>
+                <label
+                  className={`upload-dropzone dropzone-compact ${dragZone === 'national_id' ? 'is-dragging' : ''}`}
+                  onDragOver={(e) => { e.preventDefault(); setDragZone('national_id') }}
+                  onDragLeave={() => setDragZone(null)}
+                  onDrop={(e) => handleFileDrop(e, 'national_id', MAX_NATIONAL_ID_FILES)}
+                >
+                  <UploadCloud size={22} className="dropzone-icon" />
+                  <span className="dropzone-text">Tap to add ID (front &amp; back)</span>
+                  <span className="dropzone-hint">PDF or image · max 3 files, 10MB each</span>
+                  <input
+                    type="file"
+                    id="national-id-upload"
+                    multiple
+                    accept="image/*,.pdf"
+                    onChange={(e) => handleMultipleFiles(e, 'national_id', MAX_NATIONAL_ID_FILES)}
+                    className="hidden-file-input"
+                  />
+                </label>
+
+                {errors.national_id && <span className="field-error" role="alert">{errors.national_id}</span>}
+                {files.national_id.length > 0 && (
+                  <div className="file-chips-list">
+                    {files.national_id.map((f, i) => (
+                      <div key={`${f.name}-${i}`} className="file-chip">
+                        <FileText size={14} />
+                        <span className="file-chip-name">{f.name}</span>
+                        <span className="file-chip-size">{(f.size / 1024 / 1024).toFixed(1)} MB</span>
+                        <button type="button" onClick={() => removeFile('national_id', i)} className="btn-chip-remove" aria-label={`Remove ${f.name}`}>
                           &times;
                         </button>
                       </div>
@@ -1556,42 +1812,46 @@ export default function Apply() {
               </div>
             </div>
 
-            <div className="step-actions">
-              <button type="button" className="button button-outline" onClick={prevStep}>
-                <ArrowLeft size={16} /> Back
-              </button>
-              <button type="button" className="button button-primary" onClick={nextStep}>
-                <span>Next: Review &amp; Submit</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
+            {renderActions({ nextLabel: 'Review Application' })}
+          </>
         )
 
-      // Step 6: Review & Submit
-      case 6: {
+      case 'review': {
         const selectedIntake = intakes.find(i => i.id.toString() === formData.intake_id)
         const isUgandan = formData.nationality?.toLowerCase().includes('ugand')
         const hasIntlFee = selectedIntake?.international_fee && Number(selectedIntake.international_fee) > 0
         const applicableFee = (!isUgandan && hasIntlFee)
           ? { amount: Number(selectedIntake.international_fee), currency: 'USD', label: 'International Applicant Fee' }
           : { amount: Number(selectedIntake?.application_fee || 50000), currency: 'UGX', label: 'Local Applicant Fee' }
+        const academicRows = formData.academic_history.filter(h => h.institution || h.qualification)
+        const fundingLabel = FUNDING_OPTIONS.find(o => o.value === formData.funding_source)?.label || formData.funding_source || '—'
 
         return (
-          <div className="step-content fade-in-item">
-            <div className="step-heading">
-              <h2>Review Your Application</h2>
-              <p className="step-desc">
-                Carefully verify your details below before final submission. You can click <strong>Edit</strong> on any section to make corrections.
-              </p>
-            </div>
+          <>
+            {renderStepHeading('Review & Submit')}
 
-            {/* Programme Choices Summary */}
+            {missingDocuments && (
+              <div className="missing-docs-alert" role="alert">
+                <div className="missing-docs-text">
+                  <AlertCircle size={18} />
+                  <span>Attach your passport photo and academic document(s) to submit.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => jumpToStep(STEP_INDEX_BY_ID.documents, true)}
+                  className="button button-secondary button-sm"
+                >
+                  Upload Documents
+                </button>
+              </div>
+            )}
+
+            {/* Choices */}
             <div className="review-card">
               <div className="review-card-header">
-                <h3>Programme Preferences</h3>
-                <button type="button" onClick={() => jumpToStep(0)} className="btn-review-edit">
-                  <Edit3 size={14} /> Edit Choices
+                <h3>Choices</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.intake, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
                 </button>
               </div>
               <div className="review-body">
@@ -1601,102 +1861,191 @@ export default function Apply() {
                   const campus = campuses.find(cp => cp.id.toString() === c.campus_id)
                   return (
                     <div key={i} className="review-choice-item">
-                      <span className="badge-choice">Choice {i + 1}</span>
-                      <span><strong>{prog?.name || '—'}</strong> ({prog?.level}) @ {campus?.name || 'Main Campus'}</span>
+                      <span className="badge-choice">#{i + 1}</span>
+                      <span><strong>{prog?.name || '—'}</strong>{prog?.level ? ` (${prog.level})` : ''} · {campus?.name || '—'}</span>
                     </div>
                   )
                 })}
               </div>
             </div>
 
-            {/* Personal Details Summary */}
+            {/* Identity & Background */}
             <div className="review-card">
               <div className="review-card-header">
-                <h3>Personal &amp; Contact Details</h3>
-                <button type="button" onClick={() => jumpToStep(1)} className="btn-review-edit">
-                  <Edit3 size={14} /> Edit Personal Info
+                <h3>Identity</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.identity, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
                 </button>
               </div>
               <div className="review-grid">
                 <div>
-                  <span className="review-label">Full Name</span>
-                  <div>{formData.first_name} {formData.middle_name} {formData.last_name}</div>
+                  <span className="review-label">Name</span>
+                  <div>{[formData.first_name, formData.middle_name, formData.last_name].filter(Boolean).join(' ') || '—'}</div>
                 </div>
                 <div>
-                  <span className="review-label">Gender &amp; Date of Birth</span>
-                  <div>{formData.gender} &bull; {formData.date_of_birth}</div>
+                  <span className="review-label">Gender · DOB</span>
+                  <div>{formData.gender || '—'} · {formData.date_of_birth || '—'}</div>
                 </div>
-                <div>
-                  <span className="review-label">Nationality &amp; Residence</span>
-                  <div>{formData.nationality} &bull; {formData.country_of_residence}</div>
-                </div>
-                <div>
-                  <span className="review-label">National ID / Passport</span>
-                  <div>{formData.id_number || 'Not provided'}</div>
-                </div>
-                <div>
-                  <span className="review-label">Email Address</span>
-                  <div>{formData.email}</div>
-                </div>
-                <div>
-                  <span className="review-label">Phone Number</span>
-                  <div>{formData.phone}</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Next of Kin Summary */}
-            <div className="review-card">
-              <div className="review-card-header">
-                <h3>Next of Kin / Emergency Contact</h3>
-                <button type="button" onClick={() => jumpToStep(3)} className="btn-review-edit">
-                  <Edit3 size={14} /> Edit Kin
-                </button>
-              </div>
-              <div className="review-grid">
-                <div>
-                  <span className="review-label">Name &amp; Relationship</span>
-                  <div>{formData.kin_name} ({formData.kin_relationship})</div>
-                </div>
-                <div>
-                  <span className="review-label">Telephone</span>
-                  <div>{formData.kin_phone}</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Uploaded Documents Summary */}
-            <div className="review-card">
-              <div className="review-card-header">
-                <h3>Attached Documents</h3>
-                <button type="button" onClick={() => jumpToStep(5)} className="btn-review-edit">
-                  <Edit3 size={14} /> Edit Documents
-                </button>
-              </div>
-              <div className="review-body">
-                <div className="doc-check-row">
-                  <CheckCircle2 size={16} color="#16a34a" />
-                  <span><strong>Passport Photo:</strong> {files.passport_photo?.name || 'Attached'}</span>
-                </div>
-                <div className="doc-check-row">
-                  <CheckCircle2 size={16} color="#16a34a" />
-                  <span><strong>Academic Documents:</strong> {files.academic_docs.length} file(s) attached</span>
-                </div>
-                {files.national_id.length > 0 && (
-                  <div className="doc-check-row">
-                    <CheckCircle2 size={16} color="#16a34a" />
-                    <span><strong>National ID / Passport:</strong> {files.national_id.length} file(s) attached</span>
+                {formData.marital_status && (
+                  <div>
+                    <span className="review-label">Marital Status</span>
+                    <div>{formData.marital_status}</div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Application Fee Notice */}
+            {/* Background */}
+            <div className="review-card">
+              <div className="review-card-header">
+                <h3>Background</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.background, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
+                </button>
+              </div>
+              <div className="review-grid">
+                <div>
+                  <span className="review-label">Nationality</span>
+                  <div>{formData.nationality || '—'}</div>
+                </div>
+                <div>
+                  <span className="review-label">Residence</span>
+                  <div>{formData.country_of_residence || '—'}</div>
+                </div>
+                {formData.id_number && (
+                  <div>
+                    <span className="review-label">ID / Passport</span>
+                    <div>{formData.id_number}</div>
+                  </div>
+                )}
+                {formData.disability_disclosed && (
+                  <div>
+                    <span className="review-label">Accommodation</span>
+                    <div>{formData.disability_details || 'Requested'}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Contact */}
+            <div className="review-card">
+              <div className="review-card-header">
+                <h3>Contact</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.contact, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
+                </button>
+              </div>
+              <div className="review-grid">
+                <div>
+                  <span className="review-label">Email</span>
+                  <div>{formData.email || '—'}</div>
+                </div>
+                <div>
+                  <span className="review-label">Phone</span>
+                  <div>{formData.phone || '—'}</div>
+                </div>
+                {(formData.address || formData.town || formData.county) && (
+                  <div>
+                    <span className="review-label">Location</span>
+                    <div>{[formData.address, formData.town, formData.county].filter(Boolean).join(', ')}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Next of Kin */}
+            <div className="review-card">
+              <div className="review-card-header">
+                <h3>Next of Kin</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.kin, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
+                </button>
+              </div>
+              <div className="review-grid">
+                <div>
+                  <span className="review-label">Name</span>
+                  <div>{formData.kin_name} ({formData.kin_relationship})</div>
+                </div>
+                <div>
+                  <span className="review-label">Phone</span>
+                  <div>{formData.kin_phone}</div>
+                </div>
+                {formData.kin_email && (
+                  <div>
+                    <span className="review-label">Email</span>
+                    <div>{formData.kin_email}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Academics */}
+            {academicRows.length > 0 && (
+              <div className="review-card">
+                <div className="review-card-header">
+                  <h3>Academics</h3>
+                  <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.academic, true)} className="btn-review-edit">
+                    <Edit3 size={14} /> Edit
+                  </button>
+                </div>
+                <div className="review-body">
+                  {academicRows.map((row, idx) => (
+                    <div key={idx} className="review-choice-item">
+                      <span>
+                        <strong>{row.qualification || row.institution}</strong>
+                        {row.institution && row.qualification ? ` · ${row.institution}` : ''}
+                        {row.year_completed ? ` (${row.year_completed})` : ''}
+                        {row.grade ? ` — ${row.grade}` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Funding */}
+            <div className="review-card">
+              <div className="review-card-header">
+                <h3>Funding</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.funding, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
+                </button>
+              </div>
+              <div className="review-body">{fundingLabel}</div>
+            </div>
+
+            {/* Documents */}
+            <div className="review-card">
+              <div className="review-card-header">
+                <h3>Documents</h3>
+                <button type="button" onClick={() => jumpToStep(STEP_INDEX_BY_ID.documents, true)} className="btn-review-edit">
+                  <Edit3 size={14} /> Edit
+                </button>
+              </div>
+              <div className="review-body">
+                <div className={`doc-check-row ${!files.passport_photo ? 'is-missing' : ''}`}>
+                  {files.passport_photo ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                  <span><strong>Passport Photo:</strong> {files.passport_photo?.name || 'Missing'}</span>
+                </div>
+                <div className={`doc-check-row ${files.academic_docs.length === 0 ? 'is-missing' : ''}`}>
+                  {files.academic_docs.length > 0 ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                  <span><strong>Academic Docs:</strong> {files.academic_docs.length > 0 ? `${files.academic_docs.length} file(s)` : 'Missing'}</span>
+                </div>
+                {files.national_id.length > 0 && (
+                  <div className="doc-check-row">
+                    <CheckCircle2 size={16} />
+                    <span><strong>National ID:</strong> {files.national_id.length} file(s)</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Fee Schedule */}
             <div className="fee-summary-box">
               <div className="fee-header">
                 <CreditCard size={20} className="text-primary" />
                 <div>
-                  <h4 className="fee-title">Application Fee Schedule</h4>
+                  <h4 className="fee-title">Application Fee</h4>
                   <span className="fee-label">{applicableFee.label}</span>
                 </div>
               </div>
@@ -1706,12 +2055,12 @@ export default function Apply() {
                 <span className="fee-currency">{applicableFee.currency}</span>
               </div>
               <p className="fee-note">
-                Your application fee payment can be completed via Mobile Money or Bank deposit immediately after submission. Official instructions will appear on your success screen and be sent to your email.
+                Pay via Mobile Money or bank deposit after submitting.
               </p>
             </div>
 
             {submitError && (
-              <div className="submit-error-box fade-in-item">
+              <div className="submit-error-box fade-in-item" role="alert">
                 <AlertCircle size={18} />
                 <span>{submitError}</span>
               </div>
@@ -1725,12 +2074,12 @@ export default function Apply() {
                 type="button"
                 className="button button-accent button-lg"
                 onClick={handleSubmit}
-                disabled={submitting}
+                disabled={submitting || missingDocuments}
               >
-                {submitting ? 'Submitting Application...' : 'Submit Application Now'}
+                {submitting ? 'Submitting...' : 'Submit Application'}
               </button>
             </div>
-          </div>
+          </>
         )
       }
 
@@ -1739,10 +2088,12 @@ export default function Apply() {
     }
   }
 
-  // -------------------------------------------------------------
-  // MAIN WRAPPER
-  // -------------------------------------------------------------
   const progressPercent = Math.round(((currentStep + 1) / STEPS.length) * 100)
+  const slideClass = isExiting
+    ? `is-exiting-${transitionDir}`
+    : hasNavigatedRef.current
+      ? `is-entering-${transitionDir}`
+      : 'fade-in-item'
 
   return (
     <div className="scope-apply apply-page">
@@ -1752,35 +2103,35 @@ export default function Apply() {
         path="/apply"
         keywords={['apply to multitech', 'university application Uganda', 'Multitech admissions']}
       />
-      {/* Draft Restored Banner */}
+
       {draftRestored && (
         <div className="draft-banner" role="status">
           <div className="container draft-banner-inner">
             <div className="draft-banner-text">
               <Sparkles size={16} aria-hidden="true" />
-              <span>We restored your saved application draft so you can continue where you left off.</span>
+              <span>Saved draft restored.</span>
             </div>
-            <button type="button" onClick={handleClearDraft} className="btn-clear-draft" aria-label="Discard saved application and start fresh">
-              Clear &amp; Start Fresh
+            <button
+              type="button"
+              onClick={handleClearDraft}
+              className="btn-clear-draft"
+              aria-label="Discard saved application and start fresh"
+            >
+              Start Fresh
             </button>
           </div>
         </div>
       )}
 
-      {/* Header */}
       <header className="apply-header">
         <div className="container">
           <span className="apply-pill">Admissions Portal</span>
           <h1>Apply to <em>Multitech.</em></h1>
-          <p>
-            Complete seven steps to submit your application. Your details are saved as you go; uploaded documents are not saved to your draft.
-          </p>
+          <p>Quick step-by-step application. Progress saves automatically.</p>
         </div>
       </header>
 
-      {/* Main Container */}
       <div className="container apply-container" ref={wizardRef}>
-        {/* Interactive Stepper */}
         <div className="wizard-progress-card">
           <nav className="wizard-progress" aria-label="Application steps">
             {STEPS.map((step, idx) => {
@@ -1791,7 +2142,7 @@ export default function Apply() {
 
               return (
                 <button
-                  key={idx}
+                  key={step.id}
                   ref={element => { stepRefs.current[idx] = element }}
                   type="button"
                   onClick={() => isClickable && jumpToStep(idx)}
@@ -1799,19 +2150,18 @@ export default function Apply() {
                   className={`progress-step ${isActive ? 'active' : ''} ${isPassed ? 'completed' : ''} ${isClickable ? 'clickable' : ''}`}
                   aria-current={isActive ? 'step' : undefined}
                   aria-label={`Step ${idx + 1} of ${STEPS.length}: ${step.title}${isActive ? ', current step' : ''}`}
-                  title={`Go to ${step.title}`}
+                  title={step.title}
                 >
                   <div className="step-number">
-                    {isPassed ? <Check size={16} strokeWidth={3} /> : idx + 1}
+                    {isPassed ? <Check size={14} strokeWidth={3} /> : idx + 1}
                   </div>
-                  <Icon className="step-icon" size={15} aria-hidden="true" />
+                  <Icon className="step-icon" size={14} aria-hidden="true" />
                   <span className="step-label">{step.title}</span>
                 </button>
               )
             })}
           </nav>
 
-          {/* Glowing Slim Progress Bar */}
           <div className="progress-bar-container">
             <div
               className="progress-bar-track"
@@ -1828,15 +2178,21 @@ export default function Apply() {
               />
             </div>
             <div className="progress-bar-meta">
-              <span>Step {currentStep + 1} of {STEPS.length}: <strong>{STEPS[currentStep].title}</strong></span>
-              <span>{progressPercent}% Complete</span>
+              <span>Step {currentStep + 1} of {STEPS.length} · <strong>{STEPS[currentStep].title}</strong></span>
+              <span>{progressPercent}%</span>
             </div>
           </div>
         </div>
 
-        {/* Wizard Form Content */}
         <div className="wizard-body">
-          {renderStep()}
+          <div className="step-viewport" onKeyDown={handleStepKeyDown}>
+            <div
+              key={STEPS[currentStep].id}
+              className={`step-content step-panel ${slideClass} ${stepShake ? 'is-shaking' : ''}`}
+            >
+              {renderStep()}
+            </div>
+          </div>
         </div>
       </div>
     </div>

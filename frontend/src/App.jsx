@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import Header from './components/Header'
 import Footer from './components/Footer'
 import WhatsAppCta from './components/WhatsAppCta'
@@ -305,6 +305,7 @@ function App() {
                   <Route path="/programmes" element={<Programmes />} />
                   <Route path="/programmes/:slug" element={<ProgrammeDetails />} />
                   <Route path="/apply" element={<Apply />} />
+                  <Route path="/admissions/registration" element={<Navigate to="/apply" replace />} />
                   <Route path="/about" element={<About />} />
                   <Route path="/contact" element={<ContactUs />} />
                   <Route path="/campuses" element={<Campuses />} />

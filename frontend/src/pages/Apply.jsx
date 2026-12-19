@@ -3,23 +3,22 @@ import { useSearchParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import {
   Check, UploadCloud, FileText, Trash2, Copy, Download, AlertCircle,
-  CheckCircle2, Sparkles, ArrowRight, ArrowLeft, Edit3, ShieldCheck,
-  User, Mail, Phone, MapPin, School, CreditCard, Globe, GraduationCap, Wallet
+  CheckCircle2, Sparkles, ArrowRight, ArrowLeft, Edit3, Mail, Phone, CreditCard
 } from 'lucide-react'
 import { useApiQuery } from '../hooks/useApiQuery'
 import './Apply.css'
 import Seo from '../components/Seo'
 
 const STEPS = [
-  { id: 'intake', title: 'Choices', icon: School },
-  { id: 'identity', title: 'Identity', icon: User },
-  { id: 'background', title: 'Background', icon: Globe },
-  { id: 'contact', title: 'Contact', icon: MapPin },
-  { id: 'kin', title: 'Next of Kin', icon: ShieldCheck },
-  { id: 'academic', title: 'Academics', icon: GraduationCap },
-  { id: 'funding', title: 'Funding', icon: Wallet },
-  { id: 'documents', title: 'Documents', icon: UploadCloud },
-  { id: 'review', title: 'Review', icon: CheckCircle2 }
+  { id: 'intake', title: 'Choices' },
+  { id: 'identity', title: 'Identity' },
+  { id: 'background', title: 'Background' },
+  { id: 'contact', title: 'Contact' },
+  { id: 'kin', title: 'Next of Kin' },
+  { id: 'academic', title: 'Academics' },
+  { id: 'funding', title: 'Funding' },
+  { id: 'documents', title: 'Documents' },
+  { id: 'review', title: 'Review' }
 ]
 
 const STEP_INDEX_BY_ID = Object.fromEntries(STEPS.map((s, i) => [s.id, i]))
@@ -85,6 +84,29 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+const hasMeaningfulDraft = (data, stepIdx = 0) => {
+  if (!data) return false
+  if (stepIdx > 0) return true
+  if (Array.isArray(data.choices) && data.choices.some(c => c?.programme_intake_id || c?.campus_id)) {
+    return true
+  }
+  if (data.disability_disclosed) return true
+  if (Array.isArray(data.academic_history) && data.academic_history.some(
+    h => h?.institution?.trim() || h?.qualification?.trim() || h?.year_completed || h?.grade?.trim()
+  )) {
+    return true
+  }
+  const textKeys = [
+    'first_name', 'middle_name', 'last_name', 'gender', 'date_of_birth', 'marital_status',
+    'id_number', 'religion', 'disability_details', 'phone', 'email', 'address', 'town', 'county',
+    'kin_name', 'kin_relationship', 'kin_phone', 'kin_email', 'kin_address', 'funding_source'
+  ]
+  if (textKeys.some(k => Boolean(String(data[k] || '').trim()))) return true
+  if (data.nationality && data.nationality.trim() && data.nationality.trim() !== 'Ugandan') return true
+  if (data.country_of_residence && data.country_of_residence.trim() && data.country_of_residence.trim() !== 'Uganda') return true
+  return false
+}
+
 const resolveStepIndex = (idVal, numericLegacy) => {
   if (typeof idVal === 'string' && idVal in STEP_INDEX_BY_ID) {
     return STEP_INDEX_BY_ID[idVal]
@@ -120,7 +142,6 @@ export default function Apply() {
   const [dragZone, setDragZone] = useState(null)
 
   const wizardRef = useRef(null)
-  const stepRefs = useRef([])
   const headingRef = useRef(null)
   const isTransitioningRef = useRef(false)
   const hasNavigatedRef = useRef(false)
@@ -190,13 +211,19 @@ export default function Apply() {
   } = useApiQuery('/campuses', 'activeCampuses')
   const campuses = campRes?.data || []
 
-  // 1. Restore draft on initial load (with legacy v2 step mapping)
+  // 1. Restore draft on initial load (only if it has real user data)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(DRAFT_KEY)
       if (!saved || initialProgrammeId) return
       const parsed = JSON.parse(saved)
       if (!parsed?.formData) return
+
+      const restoredStep = resolveStepIndex(parsed.stepId, parsed.currentStep)
+      if (!hasMeaningfulDraft(parsed.formData, restoredStep)) {
+        localStorage.removeItem(DRAFT_KEY)
+        return
+      }
 
       const restoredChoices = Array.isArray(parsed.formData.choices) && parsed.formData.choices.length > 0
         ? parsed.formData.choices
@@ -213,7 +240,6 @@ export default function Apply() {
         academic_history: restoredAcademic
       }))
 
-      const restoredStep = resolveStepIndex(parsed.stepId, parsed.currentStep)
       const restoredMax = resolveStepIndex(parsed.maxStepId, parsed.maxStepReached)
       setCurrentStep(restoredStep)
       setMaxStepReached(Math.max(restoredStep, restoredMax))
@@ -224,9 +250,10 @@ export default function Apply() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 2. Auto-save draft (excluding files)
+  // 2. Auto-save draft only once the user enters data (excluding files)
   useEffect(() => {
     if (successData) return
+    if (!hasMeaningfulDraft(formData, currentStep)) return
     const timer = setTimeout(() => {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({
@@ -245,28 +272,34 @@ export default function Apply() {
     return () => clearTimeout(timer)
   }, [formData, currentStep, maxStepReached, successData])
 
-  // Keep active step pill visible & focus heading after user-initiated transitions
+  // Focus heading after user-initiated transitions (prevents keyboard pop on mobile)
   useEffect(() => {
-    const activeStep = stepRefs.current[currentStep]
-    if (activeStep && currentStep > 0) {
-      const behavior = prefersReducedMotion() ? 'auto' : 'smooth'
-      activeStep.scrollIntoView({ behavior, block: 'nearest', inline: 'center' })
-    }
     if (hasNavigatedRef.current && headingRef.current) {
       headingRef.current.focus({ preventScroll: true })
     }
   }, [currentStep])
 
-  // 3. Auto-select intake if only 1 active or query param provided
+  // 3. Auto-select intake & guard against closed/stale intake from restored drafts
   useEffect(() => {
-    if (intakes.length > 0 && !formData.intake_id) {
+    if (loadingIntakes || intakeError || intakes.length === 0) return
+
+    if (formData.intake_id && !intakes.some(i => i.id.toString() === String(formData.intake_id))) {
+      setFormData(p => ({
+        ...p,
+        intake_id: intakes.length === 1 ? intakes[0].id.toString() : '',
+        choices: [{ programme_intake_id: '', campus_id: '' }]
+      }))
+      return
+    }
+
+    if (!formData.intake_id) {
       if (initialIntakeId && intakes.some(i => i.id.toString() === initialIntakeId)) {
         setFormData(p => ({ ...p, intake_id: initialIntakeId }))
       } else if (intakes.length === 1) {
         setFormData(p => ({ ...p, intake_id: intakes[0].id.toString() }))
       }
     }
-  }, [intakes, initialIntakeId, formData.intake_id])
+  }, [intakes, loadingIntakes, intakeError, initialIntakeId, formData.intake_id])
 
   // 4. Pre-select programme from URL parameter (?programme=...)
   useEffect(() => {
@@ -361,6 +394,7 @@ export default function Apply() {
     localStorage.removeItem(DRAFT_KEY)
     setDraftRestored(false)
     setReturnToReview(false)
+    setSubmitError(null)
     setErrors({})
     setFormData({
       ...EMPTY_FORM,
@@ -639,7 +673,10 @@ export default function Apply() {
         document.querySelector('.step-content .has-error')
       if (element) {
         element.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' })
-        if (typeof element.focus === 'function' && element.tagName !== 'LABEL') {
+        if (element.getAttribute('role') === 'radiogroup') {
+          const firstRadio = element.querySelector('button[role="radio"]')
+          firstRadio?.focus({ preventScroll: true })
+        } else if (typeof element.focus === 'function' && element.tagName !== 'LABEL') {
           element.focus({ preventScroll: true })
         }
       }
@@ -660,6 +697,7 @@ export default function Apply() {
   const nextStep = () => {
     if (isTransitioningRef.current) return
     if (!validateStep(currentStep)) return
+    setSubmitError(null)
     const reviewIdx = STEPS.length - 1
     if (returnToReview) {
       transitionToStep(reviewIdx, { direction: 'forward', returnToReview: false })
@@ -671,6 +709,7 @@ export default function Apply() {
   const prevStep = () => {
     if (isTransitioningRef.current) return
     setErrors({})
+    setSubmitError(null)
     transitionToStep(currentStep - 1, { direction: 'backward', returnToReview: false })
   }
 
@@ -678,6 +717,7 @@ export default function Apply() {
     if (isTransitioningRef.current) return
     if (!fromReview && index > maxStepReached) return
     setErrors({})
+    setSubmitError(null)
     transitionToStep(index, {
       direction: index >= currentStep ? 'forward' : 'backward',
       returnToReview: fromReview ? true : false
@@ -848,13 +888,16 @@ export default function Apply() {
     </div>
   )
 
-  const renderStepHeading = (title) => (
+  const renderRequired = () => <span className="req" aria-hidden="true">*</span>
+
+  const renderStepHeading = (title, required = false) => (
     <div className="step-heading">
-      <div className="step-heading-meta">
-        <span>Step {currentStep + 1} of {STEPS.length}</span>
+      <div className="step-heading-row">
+        <h2 ref={headingRef} tabIndex={-1} className="step-title-focus">
+          {title}{required && <> {renderRequired()}</>}
+        </h2>
         {returnToReview && <span className="editing-review-pill">Editing</span>}
       </div>
-      <h2 ref={headingRef} tabIndex={-1} className="step-title-focus">{title}</h2>
     </div>
   )
 
@@ -967,7 +1010,7 @@ export default function Apply() {
             {renderStepHeading('Intake & Programme Choices')}
 
             <div className="form-group">
-              <label htmlFor="intake_id">Intake Session *</label>
+              <label htmlFor="intake_id">Intake Session {renderRequired()}</label>
               {loadingIntakes ? (
                 <div className="field-loading" role="status">Loading intakes...</div>
               ) : intakeError ? (
@@ -993,6 +1036,13 @@ export default function Apply() {
                       ...p,
                       choices: [{ programme_intake_id: '', campus_id: '' }]
                     }))
+                    setErrors(prev => {
+                      const next = { ...prev }
+                      Object.keys(next).forEach(k => {
+                        if (k.startsWith('choice_')) delete next[k]
+                      })
+                      return next
+                    })
                   }}
                   className={`form-control ${errors.intake_id ? 'has-error' : ''}`}
                 >
@@ -1052,7 +1102,7 @@ export default function Apply() {
                     <div key={index} className="choice-card">
                       <div className="choice-header">
                         <span className="choice-rank-badge">
-                          {index === 0 ? '1st Choice *' : index === 1 ? '2nd Choice' : '3rd Choice'}
+                          {index === 0 ? <>1st Choice {renderRequired()}</> : index === 1 ? '2nd Choice' : '3rd Choice'}
                         </span>
                         {index > 0 && (
                           <button
@@ -1148,7 +1198,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="first_name">First Name *</label>
+                <label htmlFor="first_name">First Name {renderRequired()}</label>
                 <input
                   type="text"
                   id="first_name"
@@ -1179,7 +1229,7 @@ export default function Apply() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="last_name">Last Name *</label>
+                <label htmlFor="last_name">Last Name {renderRequired()}</label>
                 <input
                   type="text"
                   id="last_name"
@@ -1197,7 +1247,7 @@ export default function Apply() {
             </div>
 
             <div className="form-group">
-              <span className="field-group-label" id="gender-label">Gender *</span>
+              <span className="field-group-label" id="gender-label">Gender {renderRequired()}</span>
               <div
                 className={`pill-choice-group ${errors.gender ? 'has-error' : ''}`}
                 role="radiogroup"
@@ -1226,7 +1276,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="date_of_birth">Date of Birth *</label>
+                <label htmlFor="date_of_birth">Date of Birth {renderRequired()}</label>
                 <input
                   type="date"
                   id="date_of_birth"
@@ -1270,7 +1320,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="nationality">Nationality *</label>
+                <label htmlFor="nationality">Nationality {renderRequired()}</label>
                 <input
                   type="text"
                   id="nationality"
@@ -1286,7 +1336,7 @@ export default function Apply() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="country_of_residence">Country of Residence *</label>
+                <label htmlFor="country_of_residence">Country of Residence {renderRequired()}</label>
                 <input
                   type="text"
                   id="country_of_residence"
@@ -1369,7 +1419,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="email">Email Address *</label>
+                <label htmlFor="email">Email Address {renderRequired()}</label>
                 <div className="input-icon-wrapper">
                   <Mail size={16} className="input-icon" />
                   <input
@@ -1390,7 +1440,7 @@ export default function Apply() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="phone">Phone Number *</label>
+                <label htmlFor="phone">Phone Number {renderRequired()}</label>
                 <div className="input-icon-wrapper">
                   <Phone size={16} className="input-icon" />
                   <input
@@ -1465,7 +1515,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="kin_name">Full Name *</label>
+                <label htmlFor="kin_name">Full Name {renderRequired()}</label>
                 <input
                   type="text"
                   id="kin_name"
@@ -1481,7 +1531,7 @@ export default function Apply() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="kin_relationship">Relationship *</label>
+                <label htmlFor="kin_relationship">Relationship {renderRequired()}</label>
                 <input
                   type="text"
                   id="kin_relationship"
@@ -1499,7 +1549,7 @@ export default function Apply() {
 
             <div className="form-row">
               <div className="form-group">
-                <label htmlFor="kin_phone">Phone Number *</label>
+                <label htmlFor="kin_phone">Phone Number {renderRequired()}</label>
                 <div className="input-icon-wrapper">
                   <Phone size={16} className="input-icon" />
                   <input
@@ -1645,7 +1695,7 @@ export default function Apply() {
       case 'funding':
         return (
           <>
-            {renderStepHeading('Tuition Funding')}
+            {renderStepHeading('Tuition Funding', true)}
 
             <div
               className={`option-card-grid ${errors.funding_source ? 'has-error' : ''}`}
@@ -1687,7 +1737,7 @@ export default function Apply() {
               {/* Passport Photo */}
               <div className="upload-block">
                 <label className="upload-label" htmlFor="passport-photo-upload">
-                  <span>Passport Photo *</span>
+                  <span>Passport Photo {renderRequired()}</span>
                 </label>
 
                 {passportPreview ? (
@@ -1732,7 +1782,7 @@ export default function Apply() {
               {/* Academic Documents */}
               <div className="upload-block">
                 <label className="upload-label" htmlFor="academic-docs-upload">
-                  <span>Academic Certificates / Passlips *</span>
+                  <span>Academic Certificates / Passlips {renderRequired()}</span>
                 </label>
                 <label
                   className={`upload-dropzone dropzone-compact ${errors.academic_docs ? 'has-error' : ''} ${dragZone === 'academic' ? 'is-dragging' : ''}`}
@@ -2133,55 +2183,40 @@ export default function Apply() {
 
       <div className="container apply-container" ref={wizardRef}>
         <div className="wizard-progress-card">
-          <nav className="wizard-progress" aria-label="Application steps">
+          <div className="progress-header-row">
+            <span className="progress-step-counter">
+              Step <strong>{currentStep + 1}</strong> of {STEPS.length}
+              <span className="progress-sep" aria-hidden="true">·</span>
+              <span className="progress-step-name">{STEPS[currentStep].title}</span>
+            </span>
+            <span className="progress-percent">{progressPercent}%</span>
+          </div>
+
+          <nav
+            className="segmented-progress"
+            aria-label="Application steps"
+          >
             {STEPS.map((step, idx) => {
-              const Icon = step.icon
               const isPassed = idx < currentStep
               const isActive = idx === currentStep
-              const isClickable = idx <= maxStepReached
+              const isReached = idx <= maxStepReached
 
               return (
                 <button
                   key={step.id}
-                  ref={element => { stepRefs.current[idx] = element }}
                   type="button"
-                  onClick={() => isClickable && jumpToStep(idx)}
-                  disabled={!isClickable}
-                  className={`progress-step ${isActive ? 'active' : ''} ${isPassed ? 'completed' : ''} ${isClickable ? 'clickable' : ''}`}
+                  onClick={() => isReached && jumpToStep(idx)}
+                  disabled={!isReached}
+                  className={`progress-segment ${isActive ? 'active' : ''} ${isPassed ? 'completed' : ''} ${isReached ? 'clickable' : ''}`}
                   aria-current={isActive ? 'step' : undefined}
                   aria-label={`Step ${idx + 1} of ${STEPS.length}: ${step.title}${isActive ? ', current step' : ''}`}
-                  title={step.title}
+                  data-tooltip={`${idx + 1}. ${step.title}`}
                 >
-                  <div className="step-number">
-                    {isPassed ? <Check size={14} strokeWidth={3} /> : idx + 1}
-                  </div>
-                  <Icon className="step-icon" size={14} aria-hidden="true" />
-                  <span className="step-label">{step.title}</span>
+                  <span className="segment-track" aria-hidden="true" />
                 </button>
               )
             })}
           </nav>
-
-          <div className="progress-bar-container">
-            <div
-              className="progress-bar-track"
-              role="progressbar"
-              aria-label="Application progress"
-              aria-valuenow={progressPercent}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuetext={`Step ${currentStep + 1} of ${STEPS.length}: ${STEPS[currentStep].title}`}
-            >
-              <div
-                className="progress-bar-fill"
-                style={{ width: `${progressPercent}%` }}
-              />
-            </div>
-            <div className="progress-bar-meta">
-              <span>Step {currentStep + 1} of {STEPS.length} · <strong>{STEPS[currentStep].title}</strong></span>
-              <span>{progressPercent}%</span>
-            </div>
-          </div>
         </div>
 
         <div className="wizard-body">

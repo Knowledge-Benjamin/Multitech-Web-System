@@ -21,36 +21,85 @@ const slugify = (value) => String(value || '')
   .replace(/[^a-z0-9]+/g, '-')
   .replace(/(^-|-$)/g, '')
 
-// Get all programmes with optional filtering
+// Get all programmes with optional filtering, lightweight summary projection, and server-side search/pagination
 export const getProgrammes = asyncHandler(async (req, res) => {
-  const { type, level, intake_id } = req.query
+  const {
+    type,
+    level,
+    intake_id,
+    campus_id,
+    search,
+    summary,
+    programme_intake_id,
+    programme_id,
+    limit,
+    offset
+  } = req.query
 
-  let query
+  const useSummary = summary === '1' || summary === 'true'
+  const selectFields = useSummary
+    ? 'p.id, p.name, p.slug, p.type, p.level, p.duration'
+    : 'p.*'
+
+  const conditions = ['p.active = true']
   const params = []
+  let fromClause
 
   if (intake_id) {
     // Fetching programmes for a specific intake (Apply page)
-    query = `SELECT p.*,
-      pi.id as programme_intake_id,
-      pi.intake_status as live_intake_status,
-      (
-        SELECT json_agg(cp.campus_id)
-        FROM campus_programmes cp
-        WHERE cp.programme_id = p.id
-      ) AS campus_ids
-    FROM programmes p
-    JOIN programme_intakes pi ON pi.programme_id = p.id
-    WHERE p.active = true AND pi.intake_id = $1 AND pi.intake_status = 'open'`
     params.push(intake_id)
+    fromClause = `FROM programmes p JOIN programme_intakes pi ON pi.programme_id = p.id`
+    conditions.push(`pi.intake_id = $${params.length}`, `pi.intake_status = 'open'`)
+
+    const parsedPiId = normalizeOptionalInteger(programme_intake_id, null)
+    if (parsedPiId) {
+      params.push(parsedPiId)
+      conditions.push(`pi.id = $${params.length}`)
+    }
   } else {
-    // Public listing — derive live status, faculty_id, and campuses array
-    query = `SELECT p.*,
-      d.faculty_id,
-      (
-        SELECT json_agg(cp.campus_id)
-        FROM campus_programmes cp
-        WHERE cp.programme_id = p.id
-      ) AS campus_ids,
+    fromClause = `FROM programmes p LEFT JOIN departments d ON d.id = p.department_id`
+  }
+
+  if (type) {
+    params.push(type)
+    conditions.push(`p.type = $${params.length}`)
+  }
+
+  if (level) {
+    params.push(level)
+    conditions.push(`p.level = $${params.length}`)
+  }
+
+  const parsedCampusId = normalizeOptionalInteger(campus_id, null)
+  if (parsedCampusId) {
+    params.push(parsedCampusId)
+    conditions.push(`EXISTS (SELECT 1 FROM campus_programmes cp WHERE cp.programme_id = p.id AND cp.campus_id = $${params.length})`)
+  }
+
+  if (programme_id) {
+    const rawId = String(programme_id).trim()
+    if (/^\d+$/.test(rawId)) {
+      params.push(Number.parseInt(rawId, 10))
+      conditions.push(`p.id = $${params.length}`)
+    } else if (rawId) {
+      params.push(rawId)
+      conditions.push(`p.slug = $${params.length}`)
+    }
+  }
+
+  const trimmedSearch = typeof search === 'string' ? search.trim() : ''
+  if (trimmedSearch) {
+    params.push(`%${trimmedSearch}%`)
+    const idx = params.length
+    conditions.push(`(p.name ILIKE $${idx} OR COALESCE(p.level, '') ILIKE $${idx} OR COALESCE(p.type, '') ILIKE $${idx} OR COALESCE(p.slug, '') ILIKE $${idx})`)
+  }
+
+  const whereClause = `WHERE ${conditions.join(' AND ')}`
+  const extraSelect = intake_id
+    ? `, pi.id as programme_intake_id, pi.intake_status as live_intake_status,
+      COALESCE((SELECT json_agg(cp.campus_id) FROM campus_programmes cp WHERE cp.programme_id = p.id), '[]'::json) AS campus_ids`
+    : `, d.faculty_id,
+      COALESCE((SELECT json_agg(cp.campus_id) FROM campus_programmes cp WHERE cp.programme_id = p.id), '[]'::json) AS campus_ids,
       COALESCE(
         (
           SELECT pi.intake_status
@@ -62,24 +111,36 @@ export const getProgrammes = asyncHandler(async (req, res) => {
           LIMIT 1
         ),
         'closed'
-      ) AS live_intake_status
-    FROM programmes p
-    LEFT JOIN departments d ON d.id = p.department_id
-    WHERE p.active = true`
+      ) AS live_intake_status`
+
+  const parsedLimit = normalizeOptionalInteger(limit, null)
+  const parsedOffset = Math.max(0, normalizeOptionalInteger(offset, 0) || 0)
+
+  if (parsedLimit && parsedLimit > 0) {
+    const safeLimit = Math.min(parsedLimit, 100)
+    const countQuery = `SELECT COUNT(*)::int AS total ${fromClause} ${whereClause}`
+    const dataParams = [...params, safeLimit, parsedOffset]
+    const dataQuery = `SELECT ${selectFields}${extraSelect} ${fromClause} ${whereClause} ORDER BY p.name ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`
+
+    const [countResult, dataResult] = await Promise.all([
+      pool.query(countQuery, params),
+      pool.query(dataQuery, dataParams)
+    ])
+
+    const total = countResult.rows[0]?.total || 0
+    return res.json({
+      success: true,
+      data: dataResult.rows,
+      meta: {
+        total,
+        limit: safeLimit,
+        offset: parsedOffset,
+        hasMore: parsedOffset + dataResult.rows.length < total
+      }
+    })
   }
 
-  if (type) {
-    params.push(type)
-    query += ` AND p.type = $${params.length}`
-  }
-
-  if (level) {
-    params.push(level)
-    query += ` AND p.level = $${params.length}`
-  }
-
-  query += ' ORDER BY p.name ASC'
-
+  const query = `SELECT ${selectFields}${extraSelect} ${fromClause} ${whereClause} ORDER BY p.name ASC`
   const result = await pool.query(query, params)
   res.json({ success: true, data: result.rows })
 })

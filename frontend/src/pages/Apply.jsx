@@ -6,6 +6,8 @@ import {
   CheckCircle2, Sparkles, ArrowRight, ArrowLeft, Edit3, Mail, Phone, CreditCard
 } from 'lucide-react'
 import { useApiQuery } from '../hooks/useApiQuery'
+import FormSelect from '../components/FormSelect'
+import DobPicker from '../components/DobPicker'
 import './Apply.css'
 import Seo from '../components/Seo'
 
@@ -149,12 +151,25 @@ export default function Apply() {
   const autoAdvanceTimerRef = useRef(null)
   const shakeTimerRef = useRef(null)
   const passportPreviewRef = useRef(null)
+  const programmeReqSeqRef = useRef(0)
+  const searchDebounceRef = useRef(null)
+  const lastFetchedIntakeRef = useRef('')
 
   const [errors, setErrors] = useState({})
   const [formData, setFormData] = useState(() => ({
     ...EMPTY_FORM,
     intake_id: initialIntakeId
   }))
+
+  // Paginated, server-searched programmes for the active intake
+  const [programmeResults, setProgrammeResults] = useState([])
+  const [programmeMeta, setProgrammeMeta] = useState({ total: 0, hasMore: false, offset: 0 })
+  const [programmeSearch, setProgrammeSearch] = useState('')
+  const [loadingProgrammes, setLoadingProgrammes] = useState(false)
+  const [loadingMoreProgrammes, setLoadingMoreProgrammes] = useState(false)
+  const [programmesError, setProgrammesError] = useState(false)
+  const [selectedProgrammes, setSelectedProgrammes] = useState({})
+  const [hydratedUrlProgramme, setHydratedUrlProgramme] = useState(false)
 
   const [files, setFiles] = useState({
     passport_photo: null,
@@ -178,11 +193,12 @@ export default function Apply() {
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
       if (autoAdvanceTimerRef.current) clearTimeout(autoAdvanceTimerRef.current)
       if (shakeTimerRef.current) clearTimeout(shakeTimerRef.current)
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
       if (passportPreviewRef.current) URL.revokeObjectURL(passportPreviewRef.current)
     }
   }, [])
 
-  // API Queries
+  // API Queries (small lists only — programmes are loaded via paginated server search)
   const {
     data: intakeRes,
     isLoading: loadingIntakes,
@@ -192,24 +208,100 @@ export default function Apply() {
   const intakes = intakeRes?.data || []
 
   const {
-    data: progRes,
-    isLoading: loadingProgrammes,
-    isError: programmesError,
-    refetch: refetchProgrammes
-  } = useApiQuery(
-    formData.intake_id ? `/programmes?intake_id=${formData.intake_id}` : null,
-    ['intakeProgrammes', formData.intake_id],
-    { queryOptions: { enabled: !!formData.intake_id } }
-  )
-  const programmes = progRes?.data || []
-
-  const {
     data: campRes,
     isLoading: loadingCampuses,
     isError: campusesError,
     refetch: refetchCampuses
   } = useApiQuery('/campuses', 'activeCampuses')
   const campuses = campRes?.data || []
+
+  const fetchProgrammes = useCallback(async ({ intakeId, search = '', offset = 0, append = false }) => {
+    if (!intakeId) return
+    const reqId = ++programmeReqSeqRef.current
+    if (append) {
+      setLoadingMoreProgrammes(true)
+    } else {
+      setLoadingProgrammes(true)
+      setProgrammesError(false)
+    }
+
+    try {
+      const params = {
+        intake_id: intakeId,
+        summary: 1,
+        limit: 20,
+        offset
+      }
+      if (search.trim()) params.search = search.trim()
+
+      const res = await axios.get(`${import.meta.env.VITE_API_URL}/programmes`, { params })
+      if (reqId !== programmeReqSeqRef.current) return
+
+      const rows = res.data?.data || []
+      const meta = res.data?.meta || {
+        total: rows.length,
+        limit: 20,
+        offset,
+        hasMore: false
+      }
+
+      setProgrammeResults(prev => {
+        if (!append) return rows
+        const existingIds = new Set(prev.map(p => String(p.programme_intake_id)))
+        return [...prev, ...rows.filter(p => !existingIds.has(String(p.programme_intake_id)))]
+      })
+      setProgrammeMeta({
+        total: meta.total ?? rows.length,
+        hasMore: Boolean(meta.hasMore),
+        offset: offset + rows.length
+      })
+    } catch {
+      if (reqId !== programmeReqSeqRef.current) return
+      if (!append) setProgrammesError(true)
+    } finally {
+      if (reqId === programmeReqSeqRef.current) {
+        setLoadingProgrammes(false)
+        setLoadingMoreProgrammes(false)
+      }
+    }
+  }, [])
+
+  // Fetch initial page whenever intake_id changes
+  useEffect(() => {
+    if (!formData.intake_id) {
+      lastFetchedIntakeRef.current = ''
+      setProgrammeResults([])
+      setProgrammeMeta({ total: 0, hasMore: false, offset: 0 })
+      setProgrammesError(false)
+      setLoadingProgrammes(false)
+      return
+    }
+    if (lastFetchedIntakeRef.current !== String(formData.intake_id)) {
+      lastFetchedIntakeRef.current = String(formData.intake_id)
+      setProgrammeSearch('')
+      fetchProgrammes({ intakeId: formData.intake_id, search: '', offset: 0, append: false })
+    }
+  }, [formData.intake_id, fetchProgrammes])
+
+  const handleProgrammeSearchChange = useCallback((nextQuery) => {
+    setProgrammeSearch(nextQuery)
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
+    searchDebounceRef.current = setTimeout(() => {
+      if (formData.intake_id) {
+        fetchProgrammes({ intakeId: formData.intake_id, search: nextQuery, offset: 0, append: false })
+      }
+    }, 240)
+  }, [formData.intake_id, fetchProgrammes])
+
+  const handleLoadMoreProgrammes = useCallback(() => {
+    if (!formData.intake_id || loadingMoreProgrammes || !programmeMeta.hasMore) return
+    fetchProgrammes({
+      intakeId: formData.intake_id,
+      search: programmeSearch,
+      offset: programmeMeta.offset,
+      append: true
+    })
+  }, [formData.intake_id, loadingMoreProgrammes, programmeMeta, programmeSearch, fetchProgrammes])
 
   // 1. Restore draft on initial load (only if it has real user data)
   useEffect(() => {
@@ -301,32 +393,80 @@ export default function Apply() {
     }
   }, [intakes, loadingIntakes, intakeError, initialIntakeId, formData.intake_id])
 
-  // 4. Pre-select programme from URL parameter (?programme=...)
+  // 4. Pre-select single programme from URL parameter (?programme=...) via lightweight lookup
   useEffect(() => {
-    if (initialProgrammeId && programmes.length > 0) {
-      const matched = programmes.find(
-        p => p.id.toString() === initialProgrammeId || p.slug === initialProgrammeId
-      )
-      if (matched) {
-        const availableCampuses = matched.campus_ids || []
-        let selectedCampus = ''
-        if (initialCampusId && availableCampuses.includes(parseInt(initialCampusId, 10))) {
-          selectedCampus = initialCampusId
-        } else if (availableCampuses.length === 1) {
-          selectedCampus = availableCampuses[0].toString()
-        }
+    if (!initialProgrammeId || !formData.intake_id || hydratedUrlProgramme) return
+    let cancelled = false
+    setHydratedUrlProgramme(true)
 
-        setFormData(prev => {
-          const newChoices = [...prev.choices]
-          newChoices[0] = {
-            programme_intake_id: matched.programme_intake_id.toString(),
-            campus_id: selectedCampus
-          }
-          return { ...prev, choices: newChoices }
-        })
+    axios.get(`${import.meta.env.VITE_API_URL}/programmes`, {
+      params: {
+        intake_id: formData.intake_id,
+        summary: 1,
+        programme_id: initialProgrammeId,
+        limit: 1
       }
-    }
-  }, [programmes, initialProgrammeId, initialCampusId])
+    }).then(res => {
+      if (cancelled) return
+      const matched = res.data?.data?.[0]
+      if (!matched) return
+
+      const piKey = String(matched.programme_intake_id)
+      setSelectedProgrammes(prev => ({ ...prev, [piKey]: matched }))
+
+      const availableCampuses = matched.campus_ids || []
+      let selectedCampus = ''
+      if (initialCampusId && availableCampuses.includes(parseInt(initialCampusId, 10))) {
+        selectedCampus = initialCampusId
+      } else if (availableCampuses.length === 1) {
+        selectedCampus = availableCampuses[0].toString()
+      }
+
+      setFormData(prev => {
+        const newChoices = [...prev.choices]
+        newChoices[0] = {
+          programme_intake_id: piKey,
+          campus_id: selectedCampus
+        }
+        return { ...prev, choices: newChoices }
+      })
+    }).catch(() => {})
+
+    return () => { cancelled = true }
+  }, [formData.intake_id, initialProgrammeId, initialCampusId, hydratedUrlProgramme])
+
+  // 5. Hydrate any restored draft choices missing from selectedProgrammes cache
+  useEffect(() => {
+    if (!formData.intake_id) return
+    const missingIds = formData.choices
+      .map(c => c.programme_intake_id)
+      .filter(id => id && !selectedProgrammes[String(id)])
+    if (missingIds.length === 0) return
+
+    let cancelled = false
+    const uniqueMissing = [...new Set(missingIds.map(String))]
+
+    Promise.all(
+      uniqueMissing.map(piId =>
+        axios.get(`${import.meta.env.VITE_API_URL}/programmes`, {
+          params: { intake_id: formData.intake_id, summary: 1, programme_intake_id: piId, limit: 1 }
+        }).then(r => r.data?.data?.[0] || null).catch(() => null)
+      )
+    ).then(items => {
+      if (cancelled) return
+      const additions = {}
+      items.forEach(item => {
+        if (item?.programme_intake_id) {
+          additions[String(item.programme_intake_id)] = item
+        }
+      })
+      if (Object.keys(additions).length > 0) {
+        setSelectedProgrammes(prev => ({ ...prev, ...additions }))
+      }
+    })
+
+    return () => { cancelled = true }
+  }, [formData.intake_id, formData.choices, selectedProgrammes])
 
   const cancelPendingTimers = useCallback(() => {
     if (autoAdvanceTimerRef.current) {
@@ -400,6 +540,9 @@ export default function Apply() {
       ...EMPTY_FORM,
       intake_id: intakes.length === 1 ? intakes[0].id.toString() : ''
     })
+    setSelectedProgrammes({})
+    setProgrammeSearch('')
+    setHydratedUrlProgramme(false)
     if (passportPreviewRef.current) {
       URL.revokeObjectURL(passportPreviewRef.current)
       passportPreviewRef.current = null
@@ -427,15 +570,24 @@ export default function Apply() {
     }
   }
 
+  const getProgrammeByPiId = useCallback((piId) => {
+    if (!piId) return null
+    const key = String(piId)
+    return selectedProgrammes[key] || programmeResults.find(p => String(p.programme_intake_id) === key) || null
+  }, [selectedProgrammes, programmeResults])
+
   // Handle Programme Choices
-  const handleChoiceChange = (index, field, value) => {
+  const handleChoiceChange = (index, field, value, selectedOpt) => {
     const newChoices = [...formData.choices]
     newChoices[index] = { ...newChoices[index], [field]: value }
     if (field === 'programme_intake_id') {
       newChoices[index].campus_id = ''
-      const selectedProg = programmes.find(p => p.programme_intake_id.toString() === value)
-      if (selectedProg?.campus_ids?.length === 1) {
-        newChoices[index].campus_id = selectedProg.campus_ids[0].toString()
+      const selectedProg = selectedOpt?.raw || getProgrammeByPiId(value)
+      if (selectedProg) {
+        setSelectedProgrammes(prev => ({ ...prev, [String(selectedProg.programme_intake_id)]: selectedProg }))
+        if (selectedProg.campus_ids?.length === 1) {
+          newChoices[index].campus_id = selectedProg.campus_ids[0].toString()
+        }
       }
     }
     setFormData(prev => ({ ...prev, choices: newChoices }))
@@ -676,6 +828,9 @@ export default function Apply() {
         if (element.getAttribute('role') === 'radiogroup') {
           const firstRadio = element.querySelector('button[role="radio"]')
           firstRadio?.focus({ preventScroll: true })
+        } else if (element.getAttribute('role') === 'group') {
+          const firstErrorTrigger = element.querySelector('button.has-error') || element.querySelector('button')
+          firstErrorTrigger?.focus({ preventScroll: true })
         } else if (typeof element.focus === 'function' && element.tagName !== 'LABEL') {
           element.focus({ preventScroll: true })
         }
@@ -742,6 +897,7 @@ export default function Apply() {
   // Press Enter in single-line text inputs to advance cleanly
   const handleStepKeyDown = (e) => {
     if (e.key !== 'Enter') return
+    if (e.target.closest?.('.mbs-select-panel')) return
     const tag = e.target.tagName
     if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A' || tag === 'SELECT') return
     if (e.target.type === 'file' || e.target.type === 'checkbox') return
@@ -755,8 +911,8 @@ export default function Apply() {
   const isIntakeStepDisabled = () => (
     loadingIntakes || intakeError || intakes.length === 0 ||
     (Boolean(formData.intake_id) && (
-      loadingProgrammes || programmesError || programmes.length === 0 ||
-      loadingCampuses || campusesError || campuses.length === 0
+      programmesError || loadingCampuses || campusesError || campuses.length === 0 ||
+      (!loadingProgrammes && programmeMeta.total === 0 && !programmeSearch.trim() && !formData.choices[0]?.programme_intake_id)
     ))
   )
 
@@ -1024,164 +1180,201 @@ export default function Apply() {
                   <a href="/contact">Contact Admissions</a>
                 </div>
               ) : (
-                <select
+                <FormSelect
                   id="intake_id"
                   name="intake_id"
                   value={formData.intake_id}
-                  aria-invalid={Boolean(errors.intake_id)}
-                  aria-describedby={errors.intake_id ? 'intake-error' : undefined}
-                  onChange={(e) => {
-                    handleInputChange(e)
+                  placeholder="Select an intake"
+                  headerTitle="Intake Session"
+                  hasError={Boolean(errors.intake_id)}
+                  ariaInvalid={Boolean(errors.intake_id)}
+                  ariaRequired="true"
+                  options={intakes.map(i => {
+                    const hasIntlFee = i.international_fee && Number(i.international_fee) > 0
+                    return {
+                      value: String(i.id),
+                      label: i.name,
+                      sublabel: `Local: UGX ${Number(i.application_fee).toLocaleString()}${hasIntlFee ? ` · Intl: $${Number(i.international_fee).toLocaleString()}` : ''}`
+                    }
+                  })}
+                  onChange={(val) => {
+                    if (val === String(formData.intake_id)) return
                     setFormData(p => ({
                       ...p,
+                      intake_id: val,
                       choices: [{ programme_intake_id: '', campus_id: '' }]
                     }))
+                    setSelectedProgrammes({})
+                    setProgrammeSearch('')
                     setErrors(prev => {
                       const next = { ...prev }
+                      delete next.intake_id
                       Object.keys(next).forEach(k => {
                         if (k.startsWith('choice_')) delete next[k]
                       })
                       return next
                     })
                   }}
-                  className={`form-control ${errors.intake_id ? 'has-error' : ''}`}
-                >
-                  <option value="">Select an intake</option>
-                  {intakes.map(i => {
-                    const hasIntlFee = i.international_fee && Number(i.international_fee) > 0
-                    return (
-                      <option key={i.id} value={i.id}>
-                        {i.name} — UGX {Number(i.application_fee).toLocaleString()}
-                        {hasIntlFee ? ` | Intl $${Number(i.international_fee).toLocaleString()}` : ''}
-                      </option>
-                    )
-                  })}
-                </select>
+                />
               )}
               {errors.intake_id && <span className="field-error" id="intake-error">{errors.intake_id}</span>}
             </div>
 
-            {formData.intake_id && (
-              <div className="choices-section">
-                <div className="choices-header">
-                  <h3>Programme Preferences</h3>
-                  <span className="choices-badge">Up to 3</span>
-                </div>
+            {formData.intake_id && (() => {
+              const hasAnySelectedProgramme = formData.choices.some(c => Boolean(c.programme_intake_id))
+              const showNoProgrammes = (
+                !loadingProgrammes &&
+                !programmesError &&
+                programmeMeta.total === 0 &&
+                !programmeSearch.trim() &&
+                !hasAnySelectedProgramme
+              )
+              const programmeOptions = programmeResults.map(p => ({
+                value: String(p.programme_intake_id),
+                label: p.name,
+                badge: p.level || undefined,
+                sublabel: p.duration || p.type || undefined,
+                raw: p
+              }))
 
-                {loadingCampuses ? (
-                  <div className="field-loading" role="status">Loading campuses...</div>
-                ) : campusesError ? (
-                  <div className="field-message is-error" role="alert">
-                    <span>Couldn’t load campuses.</span>
-                    <button type="button" onClick={() => refetchCampuses()}>Retry</button>
+              return (
+                <div className="choices-section">
+                  <div className="choices-header">
+                    <h3>Programme Preferences</h3>
+                    <span className="choices-badge">Up to 3</span>
                   </div>
-                ) : campuses.length === 0 ? (
-                  <div className="field-message" role="status">
-                    <span>No active campuses available.</span>
-                  </div>
-                ) : null}
 
-                {loadingProgrammes ? (
-                  <div className="field-loading" role="status">Loading programmes...</div>
-                ) : programmesError ? (
-                  <div className="field-message is-error" role="alert">
-                    <span>Couldn’t load programmes.</span>
-                    <button type="button" onClick={() => refetchProgrammes()}>Retry</button>
-                  </div>
-                ) : programmes.length === 0 ? (
-                  <div className="field-message" role="status">
-                    <span>No programmes available for this intake.</span>
-                  </div>
-                ) : formData.choices.map((choice, index) => {
-                  const selectedProg = programmes.find(
-                    p => p.programme_intake_id.toString() === choice.programme_intake_id
-                  )
-                  const availableCampuses = selectedProg?.campus_ids || []
+                  {loadingCampuses ? (
+                    <div className="field-loading" role="status">Loading campuses...</div>
+                  ) : campusesError ? (
+                    <div className="field-message is-error" role="alert">
+                      <span>Couldn’t load campuses.</span>
+                      <button type="button" onClick={() => refetchCampuses()}>Retry</button>
+                    </div>
+                  ) : campuses.length === 0 ? (
+                    <div className="field-message" role="status">
+                      <span>No active campuses available.</span>
+                    </div>
+                  ) : null}
 
-                  return (
-                    <div key={index} className="choice-card">
-                      <div className="choice-header">
-                        <span className="choice-rank-badge">
-                          {index === 0 ? <>1st Choice {renderRequired()}</> : index === 1 ? '2nd Choice' : '3rd Choice'}
-                        </span>
-                        {index > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => removeChoice(index)}
-                            className="btn-remove-choice"
-                          >
-                            <Trash2 size={14} /> Remove
-                          </button>
+                  {programmesError ? (
+                    <div className="field-message is-error" role="alert">
+                      <span>Couldn’t load programmes.</span>
+                      <button
+                        type="button"
+                        onClick={() => fetchProgrammes({ intakeId: formData.intake_id, search: programmeSearch, offset: 0, append: false })}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : showNoProgrammes ? (
+                    <div className="field-message" role="status">
+                      <span>No programmes available for this intake.</span>
+                    </div>
+                  ) : formData.choices.map((choice, index) => {
+                    const selectedProg = getProgrammeByPiId(choice.programme_intake_id)
+                    const availableCampuses = selectedProg?.campus_ids || []
+                    const campusOptions = campuses
+                      .filter(c => availableCampuses.includes(c.id))
+                      .map(c => ({ value: String(c.id), label: c.name }))
+
+                    const selectedProgrammeOption = selectedProg
+                      ? {
+                          value: String(selectedProg.programme_intake_id),
+                          label: selectedProg.name,
+                          badge: selectedProg.level || undefined,
+                          sublabel: selectedProg.duration || selectedProg.type || undefined,
+                          raw: selectedProg
+                        }
+                      : undefined
+
+                    return (
+                      <div key={index} className="choice-card">
+                        <div className="choice-header">
+                          <span className="choice-rank-badge">
+                            {index === 0 ? <>1st Choice {renderRequired()}</> : index === 1 ? '2nd Choice' : '3rd Choice'}
+                          </span>
+                          {index > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => removeChoice(index)}
+                              className="btn-remove-choice"
+                            >
+                              <Trash2 size={14} /> Remove
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="choice-inputs-grid">
+                          <div className="form-group mb-0">
+                            <label className="text-xs" htmlFor={`choice-${index}-programme`}>Programme</label>
+                            <FormSelect
+                              id={`choice-${index}-programme`}
+                              name={`choice_${index}_programme_intake_id`}
+                              value={choice.programme_intake_id}
+                              options={programmeOptions}
+                              selectedOption={selectedProgrammeOption}
+                              placeholder="Search programmes..."
+                              headerTitle={`Choice ${index + 1} · Programme`}
+                              searchable
+                              searchPlaceholder="Type programme name or level..."
+                              onSearchChange={handleProgrammeSearchChange}
+                              loading={loadingProgrammes}
+                              hasMore={programmeMeta.hasMore}
+                              loadingMore={loadingMoreProgrammes}
+                              onLoadMore={handleLoadMoreProgrammes}
+                              totalCount={programmeMeta.total}
+                              emptyText={programmeSearch.trim() ? `No programmes matching "${programmeSearch.trim()}"` : 'No programmes available'}
+                              hasError={Boolean(errors[`choice_${index}_programme_intake_id`])}
+                              ariaInvalid={Boolean(errors[`choice_${index}_programme_intake_id`])}
+                              onChange={(val, opt) => handleChoiceChange(index, 'programme_intake_id', val, opt)}
+                            />
+                            {errors[`choice_${index}_programme_intake_id`] && (
+                              <span className="field-error">{errors[`choice_${index}_programme_intake_id`]}</span>
+                            )}
+                          </div>
+
+                          <div className="form-group mb-0">
+                            <label className="text-xs" htmlFor={`choice-${index}-campus`}>Campus</label>
+                            <FormSelect
+                              id={`choice-${index}-campus`}
+                              name={`choice_${index}_campus_id`}
+                              value={choice.campus_id}
+                              options={campusOptions}
+                              placeholder={choice.programme_intake_id ? 'Select campus' : 'Pick a programme first'}
+                              headerTitle={`Choice ${index + 1} · Campus`}
+                              disabled={!choice.programme_intake_id || campusOptions.length === 0}
+                              hasError={Boolean(errors[`choice_${index}_campus_id`])}
+                              ariaInvalid={Boolean(errors[`choice_${index}_campus_id`])}
+                              onChange={(val) => handleChoiceChange(index, 'campus_id', val)}
+                            />
+                            {errors[`choice_${index}_campus_id`] && (
+                              <span className="field-error">{errors[`choice_${index}_campus_id`]}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {choice.programme_intake_id && availableCampuses.length === 0 && (
+                          <p className="choice-warning">
+                            <AlertCircle size={14} /> No active campus assigned to this programme.
+                          </p>
                         )}
                       </div>
+                    )
+                  })}
 
-                      <div className="choice-inputs-grid">
-                        <div className="form-group mb-0">
-                          <label className="text-xs" htmlFor={`choice-${index}-programme`}>Programme</label>
-                          <select
-                            id={`choice-${index}-programme`}
-                            name={`choice_${index}_programme_intake_id`}
-                            value={choice.programme_intake_id}
-                            onChange={(e) => handleChoiceChange(index, 'programme_intake_id', e.target.value)}
-                            aria-invalid={Boolean(errors[`choice_${index}_programme_intake_id`])}
-                            className={`form-control ${errors[`choice_${index}_programme_intake_id`] ? 'has-error' : ''}`}
-                          >
-                            <option value="">Select programme</option>
-                            {programmes.map(p => (
-                              <option key={p.id} value={p.programme_intake_id}>
-                                {p.name} ({p.level})
-                              </option>
-                            ))}
-                          </select>
-                          {errors[`choice_${index}_programme_intake_id`] && (
-                            <span className="field-error">{errors[`choice_${index}_programme_intake_id`]}</span>
-                          )}
-                        </div>
-
-                        <div className="form-group mb-0">
-                          <label className="text-xs" htmlFor={`choice-${index}-campus`}>Campus</label>
-                          <select
-                            id={`choice-${index}-campus`}
-                            name={`choice_${index}_campus_id`}
-                            value={choice.campus_id}
-                            onChange={(e) => handleChoiceChange(index, 'campus_id', e.target.value)}
-                            disabled={!choice.programme_intake_id}
-                            aria-invalid={Boolean(errors[`choice_${index}_campus_id`])}
-                            className={`form-control ${errors[`choice_${index}_campus_id`] ? 'has-error' : ''}`}
-                          >
-                            <option value="">Select campus</option>
-                            {campuses
-                              .filter(c => availableCampuses.includes(c.id))
-                              .map(c => (
-                                <option key={c.id} value={c.id}>{c.name}</option>
-                              ))}
-                          </select>
-                          {errors[`choice_${index}_campus_id`] && (
-                            <span className="field-error">{errors[`choice_${index}_campus_id`]}</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {choice.programme_intake_id && availableCampuses.length === 0 && (
-                        <p className="choice-warning">
-                          <AlertCircle size={14} /> No active campus assigned to this programme.
-                        </p>
-                      )}
-                    </div>
-                  )
-                })}
-
-                {programmes.length > 0 && formData.choices.length < 3 && (
-                  <button
-                    type="button"
-                    onClick={addChoice}
-                    className="button button-secondary button-sm mt-3"
-                  >
-                    + Add Choice
-                  </button>
-                )}
-              </div>
-            )}
+                  {!showNoProgrammes && !programmesError && formData.choices.length < 3 && (
+                    <button
+                      type="button"
+                      onClick={addChoice}
+                      className="button button-secondary button-sm mt-3"
+                    >
+                      + Add Choice
+                    </button>
+                  )}
+                </div>
+              )
+            })()}
 
             {renderActions({
               hideBack: true,
@@ -1277,35 +1470,28 @@ export default function Apply() {
             <div className="form-row">
               <div className="form-group">
                 <label htmlFor="date_of_birth">Date of Birth {renderRequired()}</label>
-                <input
-                  type="date"
+                <DobPicker
                   id="date_of_birth"
                   name="date_of_birth"
-                  max={getMaxDob()}
-                  autoComplete="bday"
                   value={formData.date_of_birth}
-                  onChange={handleInputChange}
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.date_of_birth)}
-                  className={`form-control ${errors.date_of_birth ? 'has-error' : ''}`}
+                  hasError={Boolean(errors.date_of_birth)}
+                  onChange={(val) => handleFieldSelect('date_of_birth', val)}
                 />
                 {errors.date_of_birth && <span className="field-error">{errors.date_of_birth}</span>}
               </div>
 
               <div className="form-group">
                 <label htmlFor="marital_status">Marital Status</label>
-                <select
+                <FormSelect
                   id="marital_status"
                   name="marital_status"
                   value={formData.marital_status}
-                  onChange={handleInputChange}
-                  className="form-control"
-                >
-                  <option value="">Optional</option>
-                  {MARITAL_OPTIONS.map(m => (
-                    <option key={m} value={m}>{m}</option>
-                  ))}
-                </select>
+                  placeholder="Optional"
+                  headerTitle="Marital Status"
+                  allowClear
+                  options={MARITAL_OPTIONS.map(m => ({ value: m, label: m }))}
+                  onChange={(val) => handleFieldSelect('marital_status', val)}
+                />
               </div>
             </div>
 
@@ -1907,7 +2093,7 @@ export default function Apply() {
               <div className="review-body">
                 <p><strong>Intake:</strong> {selectedIntake?.name || '—'}</p>
                 {formData.choices.filter(c => c.programme_intake_id).map((c, i) => {
-                  const prog = programmes.find(p => p.programme_intake_id.toString() === c.programme_intake_id)
+                  const prog = getProgrammeByPiId(c.programme_intake_id)
                   const campus = campuses.find(cp => cp.id.toString() === c.campus_id)
                   return (
                     <div key={i} className="review-choice-item">
